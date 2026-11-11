@@ -1,0 +1,49 @@
+name: 📊 Division Stats (precomputed percentiles)
+
+# Rebuilds table division_stats, which the API's /v1/percentile and /v1/stats/divisions read
+# instead of scanning ~1.5M results per request. The script skips the work when no race's row
+# count changed and the last build is under 7 days old, so a daily run is cheap.
+
+on:
+  schedule:
+    - cron: '41 2 * * *' # daily 02:41 UTC
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Rebuild even when nothing changed'
+        required: false
+        default: 'false'
+        type: choice
+        options: ['false', 'true']
+
+concurrency:
+  group: division-stats
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build division_stats
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: 📦 Checkout repository
+        uses: actions/checkout@v4
+
+      - name: 🟢 Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 📥 Install dependencies
+        run: npm install --omit=optional
+
+      - name: 📊 Build division stats
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            node scripts/build_division_stats.mjs --force
+          else
+            node scripts/build_division_stats.mjs
+          fi
