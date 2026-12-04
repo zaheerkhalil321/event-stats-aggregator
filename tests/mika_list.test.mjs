@@ -170,6 +170,22 @@ describe('resolveCalendarRace', () => {
   it('does not count words of the race name such as "September" against it', () => {
     assert.equal(resolveCalendarRace('2026 Beijing', races, today, '26/27').id, 'beijing-sep-2026');
   });
+  it('routes a live race to the calendar row even when mika adds a venue word (London Excel)', () => {
+    const dec = [
+      { id: 'london-2026', name: 'HYROX London 2026', city: 'London', date: '2026-12-02', end_date: '2026-12-06', season: '26/27' },
+      { id: 'london-excel-2026', name: 'HYROX London Excel 2026', city: 'London Excel', date: '2026-12-31', end_date: '2026-12-31', season: '26/27' },
+      { id: 'london-excel-youngstars-2026', name: 'HYROX London Excel - Youngstars 2026', city: 'London Excel - Youngstars', date: '2026-12-05', end_date: '2026-12-06', season: '26/27' },
+      { id: 'london-olympia-2026', name: 'HYROX London Olympia 2026', city: 'London Olympia', date: '2026-05-29', end_date: '2026-05-31', season: '26/27' },
+    ];
+    assert.equal(resolveCalendarRace('2026 London Excel', dec, '2026-12-04', '26/27').id, 'london-2026');
+    // also on the day the side event runs too
+    assert.equal(resolveCalendarRace('2026 London Excel', dec, '2026-12-05', '26/27').id, 'london-2026');
+    // the side event keeps its own row, also while the main race runs
+    assert.equal(resolveCalendarRace('2026 London Excel - Youngstars', dec, '2026-12-05', '26/27').id, 'london-excel-youngstars-2026');
+    // other events of the city keep their row, and outside race days the fallback is off
+    assert.equal(resolveCalendarRace('2026 London Olympia', dec, '2026-12-04', '26/27').id, 'london-olympia-2026');
+    assert.notEqual(resolveCalendarRace('2026 London Excel', dec, '2026-11-20', '26/27').id, 'london-2026');
+  });
   it('returns null when no calendar race fits', () => {
     assert.equal(resolveCalendarRace('2026 Atlantis', races, today, '26/27'), null);
     assert.equal(resolveCalendarRace('2025 Dublin', races, today, '26/27'), null);

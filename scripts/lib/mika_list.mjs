@@ -303,14 +303,22 @@ export function resolveCalendarRace(label, races, today, season) {
   const words = labelWords(m[2]);
   if (!words.length) return null;
   const dayMs = (d) => Date.parse(`${String(d).slice(0, 10)}T00:00:00Z`);
-  const candidates = races.filter((r) => {
-    if (season && r.season && r.season !== season) return false;
-    if (String(r.date ?? '').slice(0, 4) !== m[1]) return false;
-    const raceWords = new Set([...labelWords(r.name), ...labelWords(r.city), ...labelWords(r.id)]);
-    return words.every((w) => raceWords.has(w));
-  });
-  if (!candidates.length) return null;
   const labelSet = new Set(words);
+  const inSeason = (r) => !(season && r.season && r.season !== season) && String(r.date ?? '').slice(0, 4) === m[1];
+  const raceWordsOf = (r) => new Set([...labelWords(r.name), ...labelWords(r.city), ...labelWords(r.id)]);
+  const running = (r) => String(r.date ?? '') <= today && today <= String(r.end_date ?? r.date ?? '');
+  const strict = races.filter((r) => inSeason(r) && words.every((w) => raceWordsOf(r).has(w)));
+  // The official calendar often drops mika's venue word ("2026 London Excel" vs "HYROX London",
+  // "Olympia", "Grand Palais"). A race running today whose whole city is in the label is a
+  // candidate too, so a live race is never routed to an empty placeholder row instead. Only when no
+  // exact match has a real date: "2026 London Olympia" must stay with the May race.
+  // (A side event such as "London Excel - Youngstars" is not an exact match for "London Excel".)
+  const exactIsReal = strict.some((r) => !PLACEHOLDER_DATE.test(String(r.date ?? ''))
+    && labelWords(r.city).every((w) => labelSet.has(w)));
+  const loose = exactIsReal ? [] : races.filter((r) => inSeason(r) && running(r)
+    && labelWords(r.city).length > 0 && labelWords(r.city).every((w) => labelSet.has(w)));
+  const candidates = [...strict, ...loose];
+  if (!candidates.length) return null;
   const rank = (r) => {
     const start = String(r.date ?? '');
     const end = String(r.end_date ?? r.date ?? '');
@@ -320,12 +328,15 @@ export function resolveCalendarRace(label, races, today, season) {
     // label "Birmingham": the side event loses against the main race. (Only the city: names carry
     // words like "September" that say nothing about which race it is.)
     const extra = new Set(labelWords(r.city).filter((w) => !labelSet.has(w))).size;
-    return [runningToday ? 0 : 1, placeholder ? 1 : 0, extra, Math.abs(dayMs(start) - dayMs(today)) || 0];
+    // Label words the race lacks ("Youngstars" for the main race): only loose candidates have any.
+    const raceWords = raceWordsOf(r);
+    const missing = words.filter((w) => !raceWords.has(w)).length;
+    return [runningToday ? 0 : 1, placeholder ? 1 : 0, extra, missing, Math.abs(dayMs(start) - dayMs(today)) || 0];
   };
   return [...candidates].sort((a, b) => {
     const ra = rank(a);
     const rb = rank(b);
-    return ra[0] - rb[0] || ra[1] - rb[1] || ra[2] - rb[2] || ra[3] - rb[3];
+    return ra[0] - rb[0] || ra[1] - rb[1] || ra[2] - rb[2] || ra[3] - rb[3] || ra[4] - rb[4];
   })[0];
 }
 
