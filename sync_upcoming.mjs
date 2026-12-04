@@ -158,8 +158,14 @@ async function main() {
     const year = ev.start.slice(0, 4);
     const base = slugify(ev.city);
     const suffix = ev.youngstars ? '-youngstars' : '';
+    // A race another importer already created for the same event page and dates (e.g. sync_events'
+    // "helsinki-i-2026"): update that one instead of adding a second row for the same event.
+    // Most athletes first, then the oldest row.
+    let target = races.filter((r) => !claimed.has(r.id) && r.event_page_url === ev.url && r.date && !isPlaceholderDate(r)
+      && days(r.date, ev.start) <= 4)
+      .sort((a, b) => Number(b.athletes) - Number(a.athletes) || String(a.created_at).localeCompare(String(b.created_at)))[0];
     // Same city (id starts with the city slug), same kind, real date within 4 days of the calendar.
-    let target = races.find((r) => !claimed.has(r.id) && !isPlaceholderDate(r) && r.date
+    target ??= races.find((r) => !claimed.has(r.id) && !isPlaceholderDate(r) && r.date
       && String(r.id).startsWith(`${base}-`) && /youngstars/.test(r.id) === ev.youngstars && days(r.date, ev.start) <= 4);
     let id = target?.id;
     if (!target) {
