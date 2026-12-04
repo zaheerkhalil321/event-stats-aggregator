@@ -28,6 +28,7 @@ import * as fs from 'fs';
 import { readFileSync, existsSync } from 'fs';
 import { syncOfficialCalendar } from './sync_calendar.mjs';
 import { clockTime } from './scripts/lib/clock_time.mjs';
+import { upsertRaceCodes } from './scripts/lib/race_codes.mjs';
 
 dotenv.config();
 
@@ -1530,6 +1531,53 @@ async function main() {
         console.log(`📅  Dates: ${race.date} to ${race.end_date || race.date} | Status: ${race.status}`);
         console.log('='.repeat(60));
         await upsertRaceHeader(race);
+
+        // Save all wave codes of this race's season-page optgroup into race_codes as soon as
+        // the race appears on the timing site (including upcoming/live races).
+        if (!IS_DRY_RUN && turso) {
+          const raceYear = race.date ? race.date.split('-')[0] : (race.id.match(/\d{4}/)?.[0] || '');
+          const groupWaveCodes = await page.evaluate(({ rawDropdownName, cityName, raceYear }) => {
+            const select = document.querySelector('select[name="event"]');
+            if (!select) return [];
+            const optgroups = Array.from(select.querySelectorAll('optgroup'));
+            let og = null;
+            if (rawDropdownName) {
+              const target = rawDropdownName.toLowerCase().trim();
+              og = optgroups.find(g => (g.getAttribute('label') || '').toLowerCase().trim() === target);
+            }
+            if (!og && raceYear && cityName) {
+              const c = cityName.toLowerCase().trim();
+              og = optgroups.find(g => {
+                const label = (g.getAttribute('label') || '').toLowerCase();
+                return label.includes(c) && label.includes(raceYear);
+              });
+            }
+            if (!og) return [];
+            const options = Array.from(og.querySelectorAll('option')).map(o => o.value).filter(Boolean);
+            const primarySample = options[0] || '';
+            const codeMatch = primarySample.match(/_([A-Z0-9]{10,12})/);
+            if (codeMatch) {
+              const racePrefix = codeMatch[1].slice(0, 11);
+              for (const mg of optgroups) {
+                const l = (mg.getAttribute('label') || '').toLowerCase();
+                if (!l.includes('sonstige') && !l.includes('other') && !l.includes('misc')) continue;
+                for (const o of Array.from(mg.querySelectorAll('option'))) {
+                  if (o.value && o.value.includes(racePrefix)) options.push(o.value);
+                }
+              }
+            }
+            return options;
+          }, { rawDropdownName: race.rawDropdownName, cityName: race.city, raceYear }).catch(() => []);
+
+          if (groupWaveCodes.length > 0) {
+            const { written } = await upsertRaceCodes(turso, {
+              raceId: race.id,
+              season: season.slug,
+              codes: groupWaveCodes,
+            });
+            if (written > 0) console.log(`   🏷️ Saved ${written} race_codes for ${race.id}`);
+          }
+        }
 
         if (race.status === 'upcoming' && !FORCE_RACE) {
           // Check if Mika Timing actually has results for this event before skipping

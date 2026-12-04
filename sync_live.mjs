@@ -33,6 +33,7 @@ import { raceRegion } from './scripts/lib/startlist.mjs';
 import { STALE_MINUTES, STARTLIST_DDL, looksUnmatched, raceInStartlistWindow, racingFreshness, recordPassStats, refreshRacing, removeOldStartlists, syncStartlist } from './scripts/lib/live_tracking.mjs';
 import { laneFilter } from './scripts/lib/live_planner.mjs';
 import { cleanDisqualReason } from './scripts/lib/athlete_update_sql.mjs';
+import { upsertRaceCodes } from './scripts/lib/race_codes.mjs';
 
 dotenv.config();
 
@@ -1218,9 +1219,21 @@ async function main() {
       const race = raceForGroup(group.label);
       console.log(`   🔗 "${group.label}" -> ${race.id} (${race.date} to ${race.end_date})`);
 
+      // Save all wave codes (including OVERALL and sonstige waves) as soon as the race appears on
+      // the timing site, so the API resolves HYROX codes before and during live weekends immediately.
+      const allGroupWaves = [...group.options, ...extraWaves];
+      if (!IS_TEST && turso && allGroupWaves.length > 0) {
+        const { written } = await upsertRaceCodes(turso, {
+          raceId: race.id,
+          season: seasonSlug,
+          codes: allGroupWaves,
+        });
+        if (written > 0) console.log(`   🏷️ Saved ${written} race_codes for ${race.id}`);
+      }
+
       if (liveDeps && raceInStartlistWindow(race)) {
         try {
-          const sl = await syncStartlist(liveDeps, race, [...group.options, ...extraWaves], resultOwners);
+          const sl = await syncStartlist(liveDeps, race, allGroupWaves, resultOwners);
           if (sl.skipped) console.log('   📋 Start list stored less than 3 h ago; not read again yet.');
           else console.log(`   📋 Start list: ${sl.stored} entries stored${sl.removed ? `, ${sl.removed} no longer listed removed` : ''}${sl.complete === false ? ' (some pages failed; nothing removed)' : ''}.`);
           if (sl.foreign?.length) console.log(`::warning title=Start list from another race::${race.id}: the site answered wave(s) ${sl.foreign.join(', ')} with another race's list; ignored${sl.dropped ? `, ${sl.dropped} old entries dropped` : ''}.`);

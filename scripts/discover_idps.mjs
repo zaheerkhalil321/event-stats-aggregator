@@ -25,6 +25,7 @@ import { createClient } from '@libsql/client';
 import dotenv from 'dotenv';
 import { createMikaClient } from './lib/mika_http.mjs';
 import { parseSeasonGroups, parseListPage, pickRaceGroup, matchItemsToRows, dedupeItems, isOverallWave, waveFamily, divisionFamily, labelWords } from './lib/mika_list.mjs';
+import { upsertRaceCodes } from './lib/race_codes.mjs';
 
 dotenv.config();
 
@@ -355,6 +356,9 @@ async function discoverRace(race) {
   while (pick) {
     const { slug, group } = pick;
     console.log(`   🎯 ${race.id} → "${group.label}" (${slug}, chosen by ${via})`);
+    if (!IS_TEST && group.options?.length) {
+      await upsertRaceCodes(client, { raceId: race.id, season: slug, codes: group.options });
+    }
     // Team-name matching (wrong imported times) only in the group picked by the race's own name.
     const r = await scanGroup(slug, group, left, existingIdps, { teamNames: String(via).startsWith('name') });
     if (!IS_TEST && r.matches.length) await writeMatches(r.matches);
