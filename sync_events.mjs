@@ -1535,39 +1535,32 @@ async function main() {
         // Save all wave codes of this race's season-page optgroup into race_codes as soon as
         // the race appears on the timing site (including upcoming/live races).
         if (!IS_DRY_RUN && turso) {
-          const raceYear = race.date ? race.date.split('-')[0] : (race.id.match(/\d{4}/)?.[0] || '');
-          const groupWaveCodes = await page.evaluate(({ rawDropdownName, cityName, raceYear }) => {
+          // Only the optgroup whose label is exactly this race's label, and only when that label is
+          // unique on the page: a city/year guess can pick "2026 London Excel" for London, and two
+          // races with the same label (spring/fall) would overwrite each other's codes.
+          const groupWaveCodes = await page.evaluate(({ rawDropdownName }) => {
+            if (!rawDropdownName) return [];
             const select = document.querySelector('select[name="event"]');
             if (!select) return [];
             const optgroups = Array.from(select.querySelectorAll('optgroup'));
-            let og = null;
-            if (rawDropdownName) {
-              const target = rawDropdownName.toLowerCase().trim();
-              og = optgroups.find(g => (g.getAttribute('label') || '').toLowerCase().trim() === target);
-            }
-            if (!og && raceYear && cityName) {
-              const c = cityName.toLowerCase().trim();
-              og = optgroups.find(g => {
-                const label = (g.getAttribute('label') || '').toLowerCase();
-                return label.includes(c) && label.includes(raceYear);
-              });
-            }
-            if (!og) return [];
-            const options = Array.from(og.querySelectorAll('option')).map(o => o.value).filter(Boolean);
-            const primarySample = options[0] || '';
-            const codeMatch = primarySample.match(/_([A-Z0-9]{10,12})/);
-            if (codeMatch) {
-              const racePrefix = codeMatch[1].slice(0, 11);
-              for (const mg of optgroups) {
-                const l = (mg.getAttribute('label') || '').toLowerCase();
-                if (!l.includes('sonstige') && !l.includes('other') && !l.includes('misc')) continue;
-                for (const o of Array.from(mg.querySelectorAll('option'))) {
-                  if (o.value && o.value.includes(racePrefix)) options.push(o.value);
-                }
+            const target = rawDropdownName.toLowerCase().trim();
+            const exact = optgroups.filter(g => (g.getAttribute('label') || '').toLowerCase().trim() === target);
+            if (exact.length !== 1) return [];
+            const options = Array.from(exact[0].querySelectorAll('option')).map(o => o.value).filter(Boolean);
+            // "sonstige"/other groups hold extra waves of the same race days: add those whose race-day
+            // code (the part after the division prefix) is EXACTLY one of this group's days. A shorter
+            // prefix would also catch neighbouring races (LR3MS4JI19E0 … LR3MS4JI19EF).
+            const day = (v) => String(v).toUpperCase().split('_').slice(1).join('_');
+            const days = new Set(options.map(day).filter(Boolean));
+            for (const mg of optgroups) {
+              const l = (mg.getAttribute('label') || '').toLowerCase();
+              if (!l.includes('sonstige') && !l.includes('other') && !l.includes('misc')) continue;
+              for (const o of Array.from(mg.querySelectorAll('option'))) {
+                if (o.value && days.has(day(o.value))) options.push(o.value);
               }
             }
             return options;
-          }, { rawDropdownName: race.rawDropdownName, cityName: race.city, raceYear }).catch(() => []);
+          }, { rawDropdownName: race.rawDropdownName }).catch(() => []);
 
           if (groupWaveCodes.length > 0) {
             const { written } = await upsertRaceCodes(turso, {

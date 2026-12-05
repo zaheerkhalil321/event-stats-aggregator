@@ -25,7 +25,7 @@ import { createClient } from '@libsql/client';
 import dotenv from 'dotenv';
 import { createMikaClient } from './lib/mika_http.mjs';
 import { parseSeasonGroups, parseListPage, pickRaceGroup, matchItemsToRows, dedupeItems, isOverallWave, waveFamily, divisionFamily, labelWords } from './lib/mika_list.mjs';
-import { upsertRaceCodes } from './lib/race_codes.mjs';
+import { dayKey, upsertRaceCodes } from './lib/race_codes.mjs';
 
 dotenv.config();
 
@@ -356,12 +356,16 @@ async function discoverRace(race) {
   while (pick) {
     const { slug, group } = pick;
     console.log(`   🎯 ${race.id} → "${group.label}" (${slug}, chosen by ${via})`);
-    if (!IS_TEST && group.options?.length) {
-      await upsertRaceCodes(client, { raceId: race.id, season: slug, codes: group.options });
-    }
     // Team-name matching (wrong imported times) only in the group picked by the race's own name.
     const r = await scanGroup(slug, group, left, existingIdps, { teamNames: String(via).startsWith('name') });
     if (!IS_TEST && r.matches.length) await writeMatches(r.matches);
+    // Wave codes: only the race days whose athletes actually matched this race. A season-page group
+    // can hold more than one of our races (spring/fall, youngstars), so the whole group is not ours.
+    const matchedDays = new Set(r.matches.map((m) => dayKey(m.event)).filter(Boolean));
+    const ourWaves = (group.options || []).filter((o) => matchedDays.has(dayKey(o.val)));
+    if (!IS_TEST && ourWaves.length) {
+      await upsertRaceCodes(client, { raceId: race.id, season: slug, codes: ourWaves });
+    }
     for (const m of r.matches) existingIdps.add(m.idp);
     const byVia = r.matches.reduce((acc, m) => ({ ...acc, [m.via]: (acc[m.via] || 0) + 1 }), {});
     const pct = left.length ? Math.round((r.matches.length / left.length) * 100) : 100;

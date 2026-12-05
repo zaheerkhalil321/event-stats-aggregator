@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeRaceCodes, upsertRaceCodes } from '../scripts/lib/race_codes.mjs';
+import { dayKey, normalizeRaceCodes, upsertRaceCodes } from '../scripts/lib/race_codes.mjs';
 
 describe('normalizeRaceCodes', () => {
   it('uppercases, deduplicates, and extracts values from strings and option objects', () => {
@@ -64,6 +64,7 @@ describe('upsertRaceCodes', () => {
     const mockDb = {
       async execute(stmt) {
         executed.push(stmt);
+        return { rows: [] };
       },
     };
 
@@ -78,7 +79,8 @@ describe('upsertRaceCodes', () => {
       now: '2026-12-05T00:00:00.000Z',
     });
     assert.deepEqual(res, { written: 1 });
-    assert.equal(executed.length, 1);
+    assert.equal(executed.length, 2); // existing-rows check + the upsert
+    assert.match(executed[0].sql, /^SELECT code, race_id, source FROM race_codes/);
   });
 
   it('catches DB errors without throwing so sync runs never break', async () => {
@@ -94,5 +96,56 @@ describe('upsertRaceCodes', () => {
     });
     assert.equal(res.written, 0);
     assert.match(res.error, /no such table/);
+  });
+});
+
+describe('dayKey', () => {
+  it('returns the race-day part shared by all divisions of that day', () => {
+    assert.equal(dayKey('H_LR3MS4JI1966'), 'LR3MS4JI1966');
+    assert.equal(dayKey('hd_lr3ms4ji1966'), 'LR3MS4JI1966');
+    assert.equal(dayKey('H_BER26_OVERALL'), 'BER26_OVERALL');
+    assert.equal(dayKey('NOPREFIX'), '');
+  });
+});
+
+describe('upsertRaceCodes never moves a code to another race silently', () => {
+  function dbWith(existingRows) {
+    const writes = [];
+    return {
+      writes,
+      async execute() { return { rows: existingRows }; },
+      async batch(stmts) { writes.push(...stmts); },
+    };
+  }
+  const now = '2026-12-05T00:00:00.000Z';
+
+  it('keeps an athlete-checked row that points to another race', async () => {
+    const db = dbWith([{ code: 'H_LR3MS4JI1969', race_id: 'london-excel-youngstars-2026', source: 'athlete-match' }]);
+    const res = await upsertRaceCodes(db, { raceId: 'london-2026', codes: ['H_LR3MS4JI1969', 'H_LR3MS4JI1966'], now });
+    assert.deepEqual(res, { written: 1, conflicts: ['H_LR3MS4JI1969'] });
+    assert.deepEqual(db.writes.map((w) => w.args[0]), ['H_LR3MS4JI1966']);
+  });
+
+  it('keeps a row an earlier scraper run wrote for another race (no flip-flop)', async () => {
+    const db = dbWith([{ code: 'H_BAR26_OVERALL', race_id: 'barcelona-nov-2026', source: 'scraper' }]);
+    const res = await upsertRaceCodes(db, { raceId: 'barcelona-2026', codes: ['H_BAR26_OVERALL'], now });
+    assert.deepEqual(res, { written: 0, conflicts: ['H_BAR26_OVERALL'] });
+    assert.equal(db.writes.length, 0);
+  });
+
+  it('replaces a name-only backfill guess, and refreshes rows of the same race', async () => {
+    const db = dbWith([
+      { code: 'H_LR3MS4JI19E1', race_id: 'dublin-2026', source: 'season-page-match' },
+      { code: 'HD_LR3MS4JI19E1', race_id: 'cork-2026', source: 'season-page-match' },
+    ]);
+    const res = await upsertRaceCodes(db, { raceId: 'dublin-2026', codes: ['H_LR3MS4JI19E1', 'HD_LR3MS4JI19E1'], now });
+    assert.deepEqual(res, { written: 2 });
+    assert.equal(db.writes.length, 2);
+  });
+
+  it('also guards the move in SQL (ON CONFLICT … WHERE)', async () => {
+    const db = dbWith([]);
+    await upsertRaceCodes(db, { raceId: 'dublin-2026', codes: ['H_LR3MS4JI19E1'], now });
+    assert.match(db.writes[0].sql, /WHERE race_codes\.race_id = excluded\.race_id OR race_codes\.source = 'season-page-match'/);
   });
 });
