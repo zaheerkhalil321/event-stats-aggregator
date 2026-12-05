@@ -34,6 +34,7 @@ import { STALE_MINUTES, STARTLIST_DDL, looksUnmatched, raceInStartlistWindow, ra
 import { laneFilter } from './scripts/lib/live_planner.mjs';
 import { cleanDisqualReason } from './scripts/lib/athlete_update_sql.mjs';
 import { upsertRaceCodes } from './scripts/lib/race_codes.mjs';
+import { dsqCandidates, parseDsqDetail } from './scripts/lib/live_dsq.mjs';
 
 dotenv.config();
 
@@ -202,6 +203,8 @@ async function scrapeWaveDirect(page, seasonSlug, raceId, waveText, waveVal, sex
 
   const MAX_PAGES = 300; // safety stop only; the real end is a page with fewer than 100 rows
   let shownPages = '?';
+  // complete: the list was read to its last page (used before treating unlisted results as dropped).
+  athletes.complete = false;
 
   for (let p = 1, attempt = 1; p <= MAX_PAGES; ) {
     const url = `https://results.hyrox.com/${seasonSlug}/?event=${waveVal}&pid=list&num_results=100${sexParam}&page=${p}`;
@@ -269,7 +272,7 @@ async function scrapeWaveDirect(page, seasonSlug, raceId, waveText, waveVal, sex
         return { list, listed };
       }, { rId: raceId, divLabel: divisionLabel, genderCode: sex || 'M', sSlug: seasonSlug });
 
-      if (listed === 0) break;
+      if (listed === 0) { athletes.complete = true; break; }
 
       athletes.push(...pageAthletes.map((a) => ({ ...a, total_time: normalizeFinishTime(a.total_time) })));
       if (pageAthletes.length < listed) {
@@ -279,7 +282,7 @@ async function scrapeWaveDirect(page, seasonSlug, raceId, waveText, waveVal, sex
 
       // Last page: fewer than 100 rows on the page itself. Count the page's rows, not the athletes
       // kept: one result without a name used to end the wave early (Mexico City 2026 lost 1,100).
-      if (listed < 100) break;
+      if (listed < 100) { athletes.complete = true; break; }
       p++;
       attempt = 1;
     } catch (err) {
@@ -1093,6 +1096,9 @@ async function main() {
       }
 
       const athletes = await scrapeWaveDirect(page, seasonSlug, race.id, opt.text, opt.val, sex);
+      entry.read = true;
+      entry.complete = athletes.complete === true;
+      entry.idps = new Set(athletes.map((a) => a.mika_idp).filter(Boolean));
       const { kept, moved, skipped } = reassignByOwner(athletes, race.id, resultOwners);
       if (athletes.length > 0) {
         console.log(`\n      ✅ Found ${athletes.length} athletes for [${opt.text}] (${sex})`);
@@ -1152,8 +1158,64 @@ async function main() {
      * After every pass: does each race/division hold what the site lists? Gaps are re-read at once
      * (not left for the nightly check); a gap that stays is reported as a GitHub warning.
      */
+    /**
+     * Results disqualified after they were stored (scripts/lib/live_dsq.mjs): in a division whose
+     * waves were all read in full this pass, stored finishers that are no longer listed are checked
+     * on their detail page, and only a page that says DSQ marks the row (disqual_reason). Nothing is
+     * deleted. Capped per pass so it cannot eat the pass budget.
+     */
+    async function markDroppedResults() {
+      const MAX_CHECKS = 80;
+      let checks = 0;
+      const seenAll = new Set();
+      for (const ctx of syncedRaces) for (const w of ctx.waves) for (const idp of w.idps ?? []) seenAll.add(idp);
+      for (const ctx of syncedRaces) {
+        const byDiv = new Map();
+        for (const w of ctx.waves) byDiv.set(w.div, [...(byDiv.get(w.div) ?? []), w]);
+        for (const [div, waves] of byDiv) {
+          if (!waves.every((w) => w.read && w.complete)) continue; // only fully read divisions
+          const rows = await runQuery(`
+            SELECT id, mika_idp, total_time, disqual_reason FROM hyrox_athlete_results
+            WHERE race_id = ${esc(ctx.race.id)} AND division = ${esc(div)}
+          `) || [];
+          const { candidates, tooMany } = dsqCandidates(rows, seenAll);
+          if (tooMany) {
+            console.log(`::warning title=Many unlisted results::${ctx.race.id} ${div}: too many stored results are not listed; not treated as disqualifications.`);
+            continue;
+          }
+          for (const c of candidates) {
+            if (checks >= MAX_CHECKS) return;
+            checks++;
+            try {
+              const url = `https://results.hyrox.com/${seasonSlug}/?content=detail&fpid=list&pid=list&idp=${encodeURIComponent(c.mika_idp)}&event=${encodeURIComponent(waves[0].opt.val)}`;
+              await mikaGoto(page, url, { waitUntil: 'domcontentloaded', timeout: 12000 });
+              const table = await page.evaluate(() => {
+                const data = {};
+                for (const r of Array.from(document.querySelectorAll('table tr, .table tr'))) {
+                  const th = r.querySelector('th')?.textContent?.trim();
+                  const td = r.querySelector('td')?.textContent?.trim();
+                  if (th) data[th] = td ?? '';
+                }
+                return data;
+              });
+              const verdict = parseDsqDetail(table);
+              if (!verdict.dsq) continue;
+              await runQuery(`
+                UPDATE hyrox_athlete_results SET disqual_reason = ${esc(verdict.reason)}
+                WHERE id = ${Number(c.id)} AND disqual_reason IS NULL
+              `);
+              console.log(`   🚩 ${ctx.race.id} ${div}: ${c.mika_idp} disqualified after finishing (${verdict.reason}); marked.`);
+            } catch (err) {
+              console.log(`   ⚠️ DSQ check of ${c.mika_idp} failed: ${err.message.slice(0, 80)}`);
+            }
+          }
+        }
+      }
+    }
+
     async function verifyPass() {
       if (!syncedRaces.length || IS_TEST) return;
+      await markDroppedResults().catch((err) => console.log(`⚠️ DSQ check skipped: ${err.message}`));
       let gaps = await findGaps();
       if (!gaps.length) {
         console.log('🔎 Pass check: every live race and division matches the results site.');
