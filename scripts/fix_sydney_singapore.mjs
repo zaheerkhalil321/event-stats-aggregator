@@ -1,5 +1,6 @@
 import { createClient } from '@libsql/client';
 import fs from 'fs';
+import { refreshRaceDivisionCounts } from './lib/race_division_counts.mjs';
 
 let envFile = '';
 if (fs.existsSync('.env')) envFile = fs.readFileSync('.env', 'utf8');
@@ -336,6 +337,7 @@ async function enrichAndInsert(items, raceId, concurrency = 10) {
     calculated += row.cnt * mul;
   }
   await client.execute(`UPDATE hyrox_races SET athletes_count = ${calculated}, updated_at = datetime('now') WHERE id = '${raceId}'`);
+  await refreshRaceDivisionCounts(client, raceId);
   console.log(`   Updated ${raceId} athletes_count to ${calculated}!`);
 }
 

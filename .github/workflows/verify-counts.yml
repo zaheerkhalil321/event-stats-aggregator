@@ -66,6 +66,14 @@ jobs:
           # 0 = all match, 2 = some races still miss results; anything else is a failure of the check.
           if [ "$code" != "0" ] && [ "$code" != "2" ]; then exit "$code"; fi
 
+      - name: Refresh race_division_counts (nightly drift repair)
+        if: always()
+        continue-on-error: true
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: node scripts/rebuild_race_division_counts.mjs
+
       - name: Open or update the data-check issue
         if: steps.verify.outputs.exit_code == '2'
         env:
