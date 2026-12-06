@@ -66,4 +66,11 @@ describe('GitHub Actions Workflow Architecture & Integrity', () => {
     assert.ok(step, 'verify-counts.yml must run scripts/rebuild_race_division_counts.mjs');
     assert.strictEqual(step['continue-on-error'], true);
   });
+
+  it('TC30: sync-course-maps.yml is valid YAML and runs scripts/sync_course_maps.mjs', () => {
+    const doc = parseYamlWithRuby('.github/workflows/sync-course-maps.yml');
+    assert.strictEqual(doc.name, '🗺️ Sync Course Maps to R2');
+    const step = doc.jobs['sync-maps'].steps.find((s) => String(s.run ?? '').includes('sync_course_maps.mjs'));
+    assert.ok(step, 'sync-course-maps.yml must run scripts/sync_course_maps.mjs');
+  });
 });

@@ -1,0 +1,59 @@
+name: 🗺️ Sync Course Maps to R2
+
+# Daily job: checks upcoming/live/recent HYROX event pages for official VenueMap/CourseMap
+# PDFs or images, downloads them, uploads to Cloudflare R2 (maps/<race-id>.<ext>), and
+# updates hyrox_races.course_map_url to the permanent API URL.
+on:
+  schedule:
+    - cron: '15 5 * * *'   # 05:15 UTC daily
+  workflow_dispatch:
+    inputs:
+      race:
+        description: 'Optional specific race ID (e.g. stockholm-2026)'
+        required: false
+        default: ''
+      all_missing:
+        description: 'Scan all races missing course_map_url'
+        required: false
+        default: 'false'
+        type: choice
+        options: ['false', 'true']
+      dry_run:
+        description: 'Dry run (no R2 upload or DB writes)'
+        required: false
+        default: 'false'
+        type: choice
+        options: ['false', 'true']
+
+concurrency:
+  group: sync-course-maps
+  cancel-in-progress: false
+
+jobs:
+  sync-maps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install
+
+      - name: Archive missing course maps to Cloudflare R2
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          IN_RACE: ${{ github.event.inputs.race }}
+          IN_ALL_MISSING: ${{ github.event.inputs.all_missing }}
+          IN_DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: |
+          ARGS=()
+          [ -n "$IN_RACE" ] && ARGS+=(--race "$IN_RACE")
+          [ "$IN_ALL_MISSING" = "true" ] && ARGS+=(--all-missing)
+          [ "$IN_DRY_RUN" = "true" ] && ARGS+=(--dry-run)
+          node scripts/sync_course_maps.mjs "${ARGS[@]}"
