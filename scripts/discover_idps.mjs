@@ -26,6 +26,7 @@ import dotenv from 'dotenv';
 import { createMikaClient } from './lib/mika_http.mjs';
 import { parseSeasonGroups, parseListPage, pickRaceGroup, matchItemsToRows, dedupeItems, isOverallWave, waveFamily, divisionFamily, labelWords } from './lib/mika_list.mjs';
 import { dayKey, upsertRaceCodes } from './lib/race_codes.mjs';
+import { refreshRaceDivisionCounts } from './lib/race_division_counts.mjs';
 
 dotenv.config();
 
@@ -387,6 +388,10 @@ async function discoverRace(race) {
     const { best, error } = await bestCandidate(found.candidates, left);
     if (error) { errors.push(error); break; }
     if (best) { pick = best; via = `leftovers, ${best.hits} probe hits`; }
+  }
+
+  if (!IS_TEST && allMatches.length > 0) {
+    await refreshRaceDivisionCounts(client, race.id);
   }
 
   const finished = complete && errors.length === 0 && !mika.pastDeadline();

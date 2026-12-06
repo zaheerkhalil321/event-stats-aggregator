@@ -34,6 +34,7 @@ import { STALE_MINUTES, STARTLIST_DDL, looksUnmatched, raceInStartlistWindow, ra
 import { laneFilter } from './scripts/lib/live_planner.mjs';
 import { cleanDisqualReason } from './scripts/lib/athlete_update_sql.mjs';
 import { upsertRaceCodes } from './scripts/lib/race_codes.mjs';
+import { refreshRaceDivisionCounts } from './scripts/lib/race_division_counts.mjs';
 import { dsqCandidates, parseDsqDetail } from './scripts/lib/live_dsq.mjs';
 
 dotenv.config();
@@ -1167,47 +1168,57 @@ async function main() {
     async function markDroppedResults() {
       const MAX_CHECKS = 80;
       let checks = 0;
+      const markedRaces = new Set();
       const seenAll = new Set();
       for (const ctx of syncedRaces) for (const w of ctx.waves) for (const idp of w.idps ?? []) seenAll.add(idp);
-      for (const ctx of syncedRaces) {
-        const byDiv = new Map();
-        for (const w of ctx.waves) byDiv.set(w.div, [...(byDiv.get(w.div) ?? []), w]);
-        for (const [div, waves] of byDiv) {
-          if (!waves.every((w) => w.read && w.complete)) continue; // only fully read divisions
-          const rows = await runQuery(`
-            SELECT id, mika_idp, total_time, disqual_reason FROM hyrox_athlete_results
-            WHERE race_id = ${esc(ctx.race.id)} AND division = ${esc(div)}
-          `) || [];
-          const { candidates, tooMany } = dsqCandidates(rows, seenAll);
-          if (tooMany) {
-            console.log(`::warning title=Many unlisted results::${ctx.race.id} ${div}: too many stored results are not listed; not treated as disqualifications.`);
-            continue;
-          }
-          for (const c of candidates) {
-            if (checks >= MAX_CHECKS) return;
-            checks++;
-            try {
-              const url = `https://results.hyrox.com/${seasonSlug}/?content=detail&fpid=list&pid=list&idp=${encodeURIComponent(c.mika_idp)}&event=${encodeURIComponent(waves[0].opt.val)}`;
-              await mikaGoto(page, url, { waitUntil: 'domcontentloaded', timeout: 12000 });
-              const table = await page.evaluate(() => {
-                const data = {};
-                for (const r of Array.from(document.querySelectorAll('table tr, .table tr'))) {
-                  const th = r.querySelector('th')?.textContent?.trim();
-                  const td = r.querySelector('td')?.textContent?.trim();
-                  if (th) data[th] = td ?? '';
-                }
-                return data;
-              });
-              const verdict = parseDsqDetail(table);
-              if (!verdict.dsq) continue;
-              await runQuery(`
-                UPDATE hyrox_athlete_results SET disqual_reason = ${esc(verdict.reason)}
-                WHERE id = ${Number(c.id)} AND disqual_reason IS NULL
-              `);
-              console.log(`   🚩 ${ctx.race.id} ${div}: ${c.mika_idp} disqualified after finishing (${verdict.reason}); marked.`);
-            } catch (err) {
-              console.log(`   ⚠️ DSQ check of ${c.mika_idp} failed: ${err.message.slice(0, 80)}`);
+      try {
+        for (const ctx of syncedRaces) {
+          const byDiv = new Map();
+          for (const w of ctx.waves) byDiv.set(w.div, [...(byDiv.get(w.div) ?? []), w]);
+          for (const [div, waves] of byDiv) {
+            if (!waves.every((w) => w.read && w.complete)) continue; // only fully read divisions
+            const rows = await runQuery(`
+              SELECT id, mika_idp, total_time, disqual_reason FROM hyrox_athlete_results
+              WHERE race_id = ${esc(ctx.race.id)} AND division = ${esc(div)}
+            `) || [];
+            const { candidates, tooMany } = dsqCandidates(rows, seenAll);
+            if (tooMany) {
+              console.log(`::warning title=Many unlisted results::${ctx.race.id} ${div}: too many stored results are not listed; not treated as disqualifications.`);
+              continue;
             }
+            for (const c of candidates) {
+              if (checks >= MAX_CHECKS) return;
+              checks++;
+              try {
+                const url = `https://results.hyrox.com/${seasonSlug}/?content=detail&fpid=list&pid=list&idp=${encodeURIComponent(c.mika_idp)}&event=${encodeURIComponent(waves[0].opt.val)}`;
+                await mikaGoto(page, url, { waitUntil: 'domcontentloaded', timeout: 12000 });
+                const table = await page.evaluate(() => {
+                  const data = {};
+                  for (const r of Array.from(document.querySelectorAll('table tr, .table tr'))) {
+                    const th = r.querySelector('th')?.textContent?.trim();
+                    const td = r.querySelector('td')?.textContent?.trim();
+                    if (th) data[th] = td ?? '';
+                  }
+                  return data;
+                });
+                const verdict = parseDsqDetail(table);
+                if (!verdict.dsq) continue;
+                await runQuery(`
+                  UPDATE hyrox_athlete_results SET disqual_reason = ${esc(verdict.reason)}
+                  WHERE id = ${Number(c.id)} AND disqual_reason IS NULL
+                `);
+                markedRaces.add(ctx.race.id);
+                console.log(`   🚩 ${ctx.race.id} ${div}: ${c.mika_idp} disqualified after finishing (${verdict.reason}); marked.`);
+              } catch (err) {
+                console.log(`   ⚠️ DSQ check of ${c.mika_idp} failed: ${err.message.slice(0, 80)}`);
+              }
+            }
+          }
+        }
+      } finally {
+        if (!IS_TEST) {
+          for (const rid of markedRaces) {
+            await refreshRaceDivisionCounts(turso, rid);
           }
         }
       }
@@ -1222,12 +1233,17 @@ async function main() {
         waveState.mismatch = {};
         return;
       }
+      const resyncedRaces = new Set();
       for (const g of gaps) {
         console.log(`🔎 Pass check: ${g.ctx.race.id} ${g.div} has ${g.have}, the site lists ${g.exp}. Re-reading its waves…`);
         for (const w of g.ctx.waves.filter(x => x.div === g.div)) {
           g.ctx.waves.splice(g.ctx.waves.indexOf(w), 1);
           await syncWave(g.ctx, w.opt, w.sex, { force: true });
+          resyncedRaces.add(g.ctx.race.id);
         }
+      }
+      for (const rid of resyncedRaces) {
+        await refreshRaceDivisionCounts(turso, rid);
       }
       gaps = await findGaps();
       const now = {};
@@ -1372,6 +1388,7 @@ async function main() {
       syncedRaces.push(ctx);
 
       const finalCount = await updateLiveRaceCount(race.id, race.date, race.end_date);
+      if (!IS_TEST) await refreshRaceDivisionCounts(turso, race.id);
       console.log(`\n   🏁 ${race.name} lists stored. Total athletes in DB: ${finalCount}`);
       if (liveDeps && !IS_TEST) {
         await recordPassStats(liveDeps, race.id, { listSeconds: (Date.now() - listStarted) / 1000 }).catch(() => {});

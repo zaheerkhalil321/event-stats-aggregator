@@ -29,6 +29,7 @@ import { readFileSync, existsSync } from 'fs';
 import { syncOfficialCalendar } from './sync_calendar.mjs';
 import { clockTime } from './scripts/lib/clock_time.mjs';
 import { upsertRaceCodes } from './scripts/lib/race_codes.mjs';
+import { refreshRaceDivisionCounts } from './scripts/lib/race_division_counts.mjs';
 
 dotenv.config();
 
@@ -1681,6 +1682,7 @@ async function main() {
 
         if (raceTotal > 0 || attendanceSum > 0) {
           const trueTotal = await updateRaceAthleteCount(race.id);
+          if (!IS_TEST) await refreshRaceDivisionCounts(turso, race.id);
           console.log(`🏆 [${race.name}] Finished processing all divisions! Total verified human attendance: ${(trueTotal || raceTotal).toLocaleString()} athletes.\n`);
           racesSummary.push({ name: race.name, athletes: trueTotal || raceTotal });
         }

@@ -28,6 +28,7 @@ import { createClient } from '@libsql/client';
 import dotenv from 'dotenv';
 import { createMikaClient } from './lib/mika_http.mjs';
 import { updateSql } from './lib/athlete_update_sql.mjs';
+import { refreshRaceDivisionCounts } from './lib/race_division_counts.mjs';
 dotenv.config();
 
 const TURSO_URL = process.env.TURSO_DATABASE_URL;
@@ -386,6 +387,12 @@ async function main() {
         totalEnriched += r.enriched;
         totalWritten += r.written;
         sweepWritten += r.written;
+        if (!IS_TEST && r.written > 0) {
+          const touchedRaces = [...new Set(athletes.map((a) => String(a.race_id)).filter(Boolean))];
+          for (const rid of touchedRaces) {
+            await refreshRaceDivisionCounts(client, rid);
+          }
+        }
         console.log(`\n🎉 Pass complete: processed ${r.processed.toLocaleString()} | enriched ${r.enriched.toLocaleString()} | written ${r.written.toLocaleString()}`);
         console.log(`   Cumulative Enriched So Far: ${totalEnriched.toLocaleString()}`);
 

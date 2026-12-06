@@ -1,5 +1,6 @@
 import { createClient } from '@libsql/client';
 import fs from 'fs';
+import { refreshRaceDivisionCounts } from './lib/race_division_counts.mjs';
 
 let envFile = '';
 if (fs.existsSync('.env')) envFile = fs.readFileSync('.env', 'utf8');
@@ -139,6 +140,7 @@ async function run() {
         updated_at = datetime('now')
     WHERE id = 'oslo-2025'
   `);
+  await refreshRaceDivisionCounts(client, 'oslo-2025');
 
   console.log(`\n🎉 Oslo 2025 successfully fixed!`);
   console.log(`- Date: 2025-09-26 to 2025-09-29`);

@@ -1,5 +1,6 @@
 import { createClient } from '@libsql/client';
 import fs from 'fs';
+import { refreshRaceDivisionCounts } from './lib/race_division_counts.mjs';
 
 let envFile = '';
 if (fs.existsSync('.env')) envFile = fs.readFileSync('.env', 'utf8');
@@ -181,6 +182,7 @@ async function run() {
       sql: `UPDATE hyrox_races SET athletes_count = ? WHERE id = ?`,
       args: [totalCount, rid]
     });
+    await refreshRaceDivisionCounts(client, rid);
     console.log(`Updated ${rid}: athletes_count = ${totalCount}`);
   }
 

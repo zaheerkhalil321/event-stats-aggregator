@@ -58,4 +58,12 @@ describe('GitHub Actions Workflow Architecture & Integrity', () => {
     assert.ok(fs.existsSync('sync_live.mjs'));
     assert.ok(fs.existsSync('sync_events.mjs'));
   });
+
+  it('TC29: verify-counts.yml is valid YAML and includes nightly race_division_counts rebuild', () => {
+    const doc = parseYamlWithRuby('.github/workflows/verify-counts.yml');
+    assert.strictEqual(doc.name, '🔎 Verify race counts');
+    const step = doc.jobs.verify.steps.find((s) => String(s.run ?? '').includes('rebuild_race_division_counts.mjs'));
+    assert.ok(step, 'verify-counts.yml must run scripts/rebuild_race_division_counts.mjs');
+    assert.strictEqual(step['continue-on-error'], true);
+  });
 });
