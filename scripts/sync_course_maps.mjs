@@ -16,7 +16,7 @@
 import 'dotenv/config';
 import { createClient } from '@libsql/client';
 import { reconnectingClient } from './lib/db_retry.mjs';
-import { contentTypeForExt, findVenueMapLink, uploadToR2 } from './lib/venue_map.mjs';
+import { contentTypeForExt, convertPdfToPng, findVenueMapLink, uploadToR2 } from './lib/venue_map.mjs';
 
 const PUBLIC_MAP_BASE = (process.env.PUBLIC_API_URL || 'https://api.hyroxresultsapi.com').replace(/\/+$/, '');
 const USER_AGENT = 'HYROXResultsAPI/1.0 (+https://hyroxresultsapi.com; course-map-sync)';
@@ -47,6 +47,7 @@ export async function syncCourseMaps(
     delayMs = 400,
     r2Config = null,
     fetchImpl = fetch,
+    pdfToPng = convertPdfToPng,
     log = console.log,
   } = {},
 ) {
@@ -94,7 +95,7 @@ export async function syncCourseMaps(
       skipped++;
       continue;
     }
-    if (!force && existingUrl.startsWith(`${PUBLIC_MAP_BASE}/maps/`)) {
+    if (!force && existingUrl.startsWith(`${PUBLIC_MAP_BASE}/maps/`) && !existingUrl.toLowerCase().endsWith('.pdf')) {
       skipped++;
       continue;
     }
@@ -118,7 +119,8 @@ export async function syncCourseMaps(
       }
 
       found++;
-      const filename = `${id}.${map.ext}`;
+      const outExt = map.ext === 'pdf' ? 'png' : map.ext;
+      const filename = `${id}.${outExt}`;
       const r2Key = `maps/${filename}`;
       const publicUrl = `${PUBLIC_MAP_BASE}/maps/${filename}`;
 
@@ -138,16 +140,20 @@ export async function syncCourseMaps(
       if (!fileRes.ok) {
         throw new Error(`Map download failed (HTTP ${fileRes.status})`);
       }
-      const buf = Buffer.from(await fileRes.arrayBuffer());
+      let buf = Buffer.from(await fileRes.arrayBuffer());
       if (buf.byteLength === 0 || buf.byteLength > MAX_MAP_BYTES) {
         throw new Error(`Unexpected map file size: ${buf.byteLength} bytes`);
+      }
+
+      if (map.ext === 'pdf') {
+        buf = await pdfToPng(buf);
       }
 
       await uploadToR2({
         ...r2Config,
         key: r2Key,
         body: buf,
-        contentType: contentTypeForExt(map.ext),
+        contentType: contentTypeForExt(outExt),
         fetchImpl,
       });
 

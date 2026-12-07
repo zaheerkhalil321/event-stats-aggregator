@@ -4,6 +4,13 @@
  * zero extra dependencies).
  */
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 const ASSET_EXT_RE = /\.(pdf|png|jpe?g|webp)(?:[?#]|$)/i;
 const STRONG_MAP_RE = /(?:venue[\s_-]*map|course[\s_-]*map)/i;
@@ -205,4 +212,30 @@ export async function uploadToR2({
     throw new Error(`R2 PUT ${cleanKey} failed (HTTP ${res.status})`);
   }
   return { ok: true, key: cleanKey, bytes: buf.byteLength };
+}
+
+/**
+ * Converts page 1 of a PDF buffer into a crisp PNG buffer using `pdftoppm` (poppler-utils).
+ * Scales the longest side to at most `scaleTo` pixels (default 2400) so huge print-size PDFs
+ * (like 2215x1864mm venue posters) become fast, sharp web/mobile PNGs (~1-2 MB) instead of 20 MB bitmaps.
+ */
+export async function convertPdfToPng(pdfBuffer, { scaleTo = 2400, execFileImpl = execFileAsync } = {}) {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hyrox-pdf-'));
+  const inFile = path.join(tmpDir, 'map.pdf');
+  const outPrefix = path.join(tmpDir, 'map');
+  try {
+    await fs.writeFile(inFile, pdfBuffer);
+    await execFileImpl('pdftoppm', [
+      '-png',
+      '-f', '1',
+      '-l', '1',
+      '-scale-to', String(scaleTo),
+      '-singlefile',
+      inFile,
+      outPrefix,
+    ]);
+    return await fs.readFile(`${outPrefix}.png`);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
 }

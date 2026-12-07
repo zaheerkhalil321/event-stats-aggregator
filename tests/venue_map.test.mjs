@@ -96,15 +96,24 @@ describe('sync_course_maps', () => {
     assert.equal(dry.uploaded, 0);
     assert.equal(puts.length, 0);
 
-    // Live run: uploads to R2 and updates DB
-    const live = await syncCourseMaps(db, { dryRun: false, delayMs: 0, r2Config, fetchImpl: fakeFetch, log: () => {} });
+    // Live run: converts PDF -> PNG, uploads to R2 as .png, and updates DB
+    const fakePng = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const live = await syncCourseMaps(db, {
+      dryRun: false,
+      delayMs: 0,
+      r2Config,
+      fetchImpl: fakeFetch,
+      pdfToPng: async () => fakePng,
+      log: () => {},
+    });
     assert.equal(live.found, 1);
     assert.equal(live.uploaded, 1);
     assert.equal(puts.length, 1);
-    assert.equal(puts[0].url, 'https://acc123.r2.cloudflarestorage.com/hyrox-maps/maps/stockholm-2026.pdf');
+    assert.equal(puts[0].url, 'https://acc123.r2.cloudflarestorage.com/hyrox-maps/maps/stockholm-2026.png');
+    assert.equal(puts[0].size, fakePng.byteLength);
 
     const row = (await db.execute(`SELECT course_map_url FROM hyrox_races WHERE id = 'stockholm-2026'`)).rows[0];
-    assert.equal(row.course_map_url, 'https://api.hyroxresultsapi.com/maps/stockholm-2026.pdf');
+    assert.equal(row.course_map_url, 'https://api.hyroxresultsapi.com/maps/stockholm-2026.png');
 
     assert.deepEqual(parseArgs(['--race', 'stockholm-2026', '--dry-run', '--all-missing', '--force']), {
       raceId: 'stockholm-2026',

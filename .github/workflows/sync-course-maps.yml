@@ -39,6 +39,8 @@ jobs:
         with:
           node-version: '22'
       - run: npm install
+      - name: Install poppler-utils (PDF to PNG conversion)
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
 
       - name: Archive missing course maps to Cloudflare R2
         env:
