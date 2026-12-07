@@ -239,3 +239,141 @@ export async function convertPdfToPng(pdfBuffer, { scaleTo = 2400, execFileImpl 
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
 }
+
+const CITY_ALIASES = {
+  dusseldorf: ['dusseldorf', 'duesseldorf'],
+  duesseldorf: ['dusseldorf', 'duesseldorf'],
+  lisboa: ['lisboa', 'lisbon'],
+  lisbon: ['lisboa', 'lisbon'],
+  'mexico city': ['mexico', 'mexicocity', 'cdmx'],
+  'rio de janeiro': ['rio', 'riodejaneiro'],
+  'abu dhabi': ['abudhabi', 'abu'],
+  'kuala lumpur': ['kualalumpur', 'kl'],
+  'hong kong': ['hongkong', 'hk'],
+  'new york': ['newyork', 'nyc'],
+  'cape town': ['capetown'],
+  'las vegas': ['lasvegas', 'vegas'],
+  'los angeles': ['losangeles', 'la'],
+  'sao paulo': ['saopaulo'],
+  'poznan': ['poznan'],
+  'koln': ['koln', 'koeln', 'cologne'],
+  'cologne': ['koln', 'koeln', 'cologne'],
+  'munchen': ['munchen', 'muenchen', 'munich'],
+  'munich': ['munchen', 'muenchen', 'munich'],
+  'wien': ['wien', 'vienna'],
+  'vienna': ['wien', 'vienna'],
+  'zurich': ['zurich', 'zuerich'],
+  'genf': ['genf', 'geneva'],
+  'geneva': ['genf', 'geneva'],
+  'malaga': ['malaga'],
+};
+
+function stripAccents(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function cityTokensForRace(race) {
+  const rawCity = stripAccents(race.city || '').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  const slugBase = stripAccents(race.id || '')
+    .replace(/-\d{4}$/, '')
+    .replace(/-(?:youngstars|nov|oct|dec|jan|feb|mar|apr|may|jun|jul|aug|sep|spring|fall|winter|gp|excel|i|ii|1|2)$/g, '')
+    .replace(/-/g, ' ')
+    .trim();
+
+  const keys = new Set();
+  for (const cand of [rawCity, slugBase]) {
+    if (!cand) continue;
+    const aliases = CITY_ALIASES[cand];
+    if (aliases) {
+      for (const a of aliases) keys.add(a);
+    } else {
+      const compact = cand.replace(/\s+/g, '');
+      if (compact.length >= 4) keys.add(compact);
+      for (const part of cand.split(/\s+/)) {
+        if (part.length >= 4 && !['hyrox', 'city', 'world', 'championships', 'open', 'pro'].includes(part)) {
+          keys.add(part);
+        }
+      }
+    }
+  }
+  return [...keys];
+}
+
+/**
+ * Fetches VenueMap / CourseMap media items from hyrox.com's public WordPress Media Library.
+ * Returns normalized items: [{ url, ext, kind, date, filename }].
+ */
+export async function fetchWpMediaVenueMaps({ fetchImpl = fetch, userAgent = 'HYROXResultsAPI/1.0', maxPages = 5 } = {}) {
+  const seen = new Map();
+  for (const query of ['VenueMap', 'CourseMap']) {
+    for (let page = 1; page <= maxPages; page++) {
+      const url = `https://hyrox.com/wp-json/wp/v2/media?search=${encodeURIComponent(query)}&per_page=100&page=${page}`;
+      const res = await fetchImpl(url, { headers: { 'User-Agent': userAgent } });
+      if (!res.ok) break;
+      const arr = await res.json();
+      if (!Array.isArray(arr) || arr.length === 0) break;
+      for (const item of arr) {
+        const src = String(item?.source_url || '').trim();
+        const extMatch = ASSET_EXT_RE.exec(src);
+        if (!extMatch) continue;
+        const filename = src.split('/').pop() || '';
+        if (!STRONG_MAP_RE.test(filename)) continue;
+        const ext = extMatch[1].toLowerCase();
+        seen.set(src, {
+          url: src,
+          ext,
+          kind: ext === 'pdf' ? 'pdf' : 'image',
+          date: String(item?.date || '').slice(0, 10),
+          filename,
+          year: inferYear(src),
+        });
+      }
+      if (arr.length < 100) break;
+    }
+  }
+  return [...seen.values()];
+}
+
+/**
+ * Strictly matches a race against WordPress Media Library VenueMap/CourseMap items:
+ *   1. Youngstars separation: HYS / Youngstars files only match Youngstars races (and vice versa).
+ *   2. City match: normalized filename must contain the race's city token.
+ *   3. Date proximity: WP upload date must be within [-60 days, +14 days] of race.date
+ *      so multi-edition cities (e.g. Barcelona Nov 2026 vs Spring 2026) never cross-match.
+ */
+export function matchWpMediaForRace(race, mediaItems) {
+  if (!race?.date || !Array.isArray(mediaItems) || !mediaItems.length) return null;
+  const raceMs = Date.parse(String(race.date).slice(0, 10));
+  if (!Number.isFinite(raceMs)) return null;
+
+  const isYoungstars = /youngstars/i.test(String(race.id || '')) || /youngstars/i.test(String(race.name || ''));
+  const cityTokens = cityTokensForRace(race);
+  if (!cityTokens.length) return null;
+
+  const DAY_MS = 86_400_000;
+  let best = null;
+
+  for (const item of mediaItems) {
+    const fileNorm = stripAccents(item.filename).replace(/[^a-z0-9]/g, '');
+    const itemIsYoungstars = /(?:^|[^a-z])(?:hys|youngstars)(?:[^a-z]|$)/i.test(stripAccents(item.filename));
+    if (isYoungstars !== itemIsYoungstars) continue;
+
+    if (!cityTokens.some((tok) => fileNorm.includes(tok))) continue;
+
+    const itemMs = Date.parse(item.date);
+    if (!Number.isFinite(itemMs)) continue;
+    const diffDays = (itemMs - raceMs) / DAY_MS;
+    if (diffDays < -60 || diffDays > 14) continue;
+
+    // Prefer closest upload date before/near the race; break ties preferring PDF/PNG
+    const score = -Math.abs(diffDays) + (item.ext === 'pdf' ? 0.5 : item.ext === 'png' ? 0.3 : 0);
+    if (!best || score > best.score) {
+      best = { item, score };
+    }
+  }
+
+  return best ? best.item : null;
+}
