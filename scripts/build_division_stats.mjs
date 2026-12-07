@@ -22,6 +22,7 @@
 import crypto from 'crypto';
 import { createClient } from '@libsql/client';
 import dotenv from 'dotenv';
+import { reconnectingClient } from './lib/db_retry.mjs';
 import { STATIONS, newDivisionAcc, addRow, divisionRow, DIVISION_STATS_DDL } from './lib/division_stats.mjs';
 
 dotenv.config();
@@ -42,11 +43,11 @@ const ONLY = opt('--divisions', '')
   .map((d) => d.trim().toUpperCase())
   .filter(Boolean);
 
-const source = createClient({ url: process.env.TURSO_DATABASE_URL, authToken: process.env.TURSO_AUTH_TOKEN });
-const target = createClient({
+const source = reconnectingClient(() => createClient({ url: process.env.TURSO_DATABASE_URL, authToken: process.env.TURSO_AUTH_TOKEN }));
+const target = reconnectingClient(() => createClient({
   url: opt('--target-url', process.env.TURSO_DATABASE_URL),
   authToken: opt('--target-token', process.env.TURSO_AUTH_TOKEN),
-});
+}));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
