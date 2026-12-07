@@ -16,7 +16,14 @@
 import 'dotenv/config';
 import { createClient } from '@libsql/client';
 import { reconnectingClient } from './lib/db_retry.mjs';
-import { contentTypeForExt, convertPdfToPng, findVenueMapLink, uploadToR2 } from './lib/venue_map.mjs';
+import {
+  contentTypeForExt,
+  convertPdfToPng,
+  fetchWpMediaVenueMaps,
+  findVenueMapLink,
+  matchWpMediaForRace,
+  uploadToR2,
+} from './lib/venue_map.mjs';
 
 const PUBLIC_MAP_BASE = (process.env.PUBLIC_API_URL || 'https://api.hyroxresultsapi.com').replace(/\/+$/, '');
 const USER_AGENT = 'HYROXResultsAPI/1.0 (+https://hyroxresultsapi.com; course-map-sync)';
@@ -48,36 +55,48 @@ export async function syncCourseMaps(
     r2Config = null,
     fetchImpl = fetch,
     pdfToPng = convertPdfToPng,
+    wpMedia = null,
     log = console.log,
   } = {},
 ) {
   let rows;
   if (raceId) {
     const res = await db.execute({
-      sql: `SELECT id, name, date, event_page_url, course_map_url FROM hyrox_races WHERE id = ?`,
+      sql: `SELECT id, name, city, date, event_page_url, course_map_url FROM hyrox_races WHERE id = ?`,
       args: [String(raceId).trim()],
     });
     rows = res.rows ?? [];
   } else if (allMissing) {
     const res = await db.execute(
-      `SELECT id, name, date, event_page_url, course_map_url
+      `SELECT id, name, city, date, event_page_url, course_map_url
        FROM hyrox_races
-       WHERE event_page_url IS NOT NULL AND event_page_url != ''
-         AND (course_map_url IS NULL OR course_map_url = '')
+       WHERE (course_map_url IS NULL OR course_map_url = '' OR LOWER(course_map_url) LIKE '%.pdf')
        ORDER BY date DESC`,
     );
     rows = res.rows ?? [];
   } else {
     const res = await db.execute(
-      `SELECT id, name, date, event_page_url, course_map_url
+      `SELECT id, name, city, date, event_page_url, course_map_url
        FROM hyrox_races
-       WHERE event_page_url IS NOT NULL AND event_page_url != ''
-         AND date >= date('now', '-7 days')
+       WHERE date >= date('now', '-7 days')
          AND date <= date('now', '+45 days')
        ORDER BY date ASC`,
     );
     rows = res.rows ?? [];
   }
+
+  let wpMediaCache = wpMedia;
+  const getWpMedia = async () => {
+    if (wpMediaCache !== null) return wpMediaCache;
+    try {
+      wpMediaCache = await fetchWpMediaVenueMaps({ fetchImpl, userAgent: USER_AGENT });
+      log(`📚 Loaded ${wpMediaCache.length} VenueMap/CourseMap entries from hyrox.com WP Media Library`);
+    } catch (err) {
+      log(`⚠️  WP Media Library load failed: ${err?.message || err}`);
+      wpMediaCache = [];
+    }
+    return wpMediaCache;
+  };
 
   let checked = 0;
   let found = 0;
@@ -91,7 +110,7 @@ export async function syncCourseMaps(
     const pageUrl = String(race.event_page_url ?? '').trim();
     const existingUrl = String(race.course_map_url ?? '').trim();
 
-    if (!pageUrl || !RACE_SLUG_RE.test(id)) {
+    if (!RACE_SLUG_RE.test(id)) {
       skipped++;
       continue;
     }
@@ -102,19 +121,28 @@ export async function syncCourseMaps(
 
     checked++;
     try {
-      const pageRes = await fetchImpl(pageUrl, {
-        headers: { 'User-Agent': USER_AGENT },
-        redirect: 'follow',
-      });
-      if (!pageRes.ok) {
-        log(`⚠️  ${id}: event page returned HTTP ${pageRes.status}`);
-        failed++;
-        continue;
+      let map = null;
+      let source = 'event-page';
+
+      if (pageUrl) {
+        const pageRes = await fetchImpl(pageUrl, {
+          headers: { 'User-Agent': USER_AGENT },
+          redirect: 'follow',
+        });
+        if (pageRes.ok) {
+          const html = await pageRes.text();
+          map = findVenueMapLink(html);
+        }
       }
-      const html = await pageRes.text();
-      const map = findVenueMapLink(html);
+
       if (!map) {
-        log(`–  ${id}: no venue/course map published yet`);
+        const media = await getWpMedia();
+        map = matchWpMediaForRace(race, media);
+        if (map) source = 'wp-media';
+      }
+
+      if (!map) {
+        log(`–  ${id}: no venue/course map found`);
         continue;
       }
 
@@ -125,7 +153,7 @@ export async function syncCourseMaps(
       const publicUrl = `${PUBLIC_MAP_BASE}/maps/${filename}`;
 
       if (dryRun) {
-        log(`🔍 [dry-run] ${id}: found ${map.kind} (${map.year ?? 'year?'}) -> ${map.url} => would save as ${r2Key}`);
+        log(`🔍 [dry-run] ${id} (${source}): found ${map.kind} (${map.year ?? 'year?'}) -> ${map.url} => would save as ${r2Key}`);
         continue;
       }
 

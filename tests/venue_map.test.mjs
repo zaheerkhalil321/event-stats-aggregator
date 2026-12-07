@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createClient } from '@libsql/client';
-import { contentTypeForExt, findVenueMapLink, uploadToR2 } from '../scripts/lib/venue_map.mjs';
+import { contentTypeForExt, findVenueMapLink, matchWpMediaForRace, uploadToR2 } from '../scripts/lib/venue_map.mjs';
 import { parseArgs, syncCourseMaps } from '../scripts/sync_course_maps.mjs';
 
 const STOCKHOLM_HTML = `
@@ -57,6 +57,7 @@ describe('sync_course_maps', () => {
       CREATE TABLE hyrox_races (
         id TEXT PRIMARY KEY,
         name TEXT,
+        city TEXT,
         date TEXT,
         event_page_url TEXT,
         course_map_url TEXT,
@@ -64,8 +65,8 @@ describe('sync_course_maps', () => {
       )
     `);
     await db.execute(`
-      INSERT INTO hyrox_races (id, name, date, event_page_url, course_map_url)
-      VALUES ('stockholm-2026', 'HYROX Stockholm', date('now', '+5 days'), 'https://hyrox.com/event/stockholm/', NULL)
+      INSERT INTO hyrox_races (id, name, city, date, event_page_url, course_map_url)
+      VALUES ('stockholm-2026', 'HYROX Stockholm', 'Stockholm', date('now', '+5 days'), 'https://hyrox.com/event/stockholm/', NULL)
     `);
 
     const puts = [];
@@ -121,5 +122,47 @@ describe('sync_course_maps', () => {
       force: true,
       dryRun: true,
     });
+  });
+
+  it('matchWpMediaForRace strictly separates Youngstars, matches city aliases, and enforces date proximity', () => {
+    const media = [
+      {
+        url: 'https://hyrox.com/wp-content/uploads/2026/11/HYROX_Dubai_VenueMap_PRINT_2215x1864mm-1.pdf',
+        ext: 'pdf',
+        kind: 'pdf',
+        date: '2026-11-23',
+        filename: 'HYROX_Dubai_VenueMap_PRINT_2215x1864mm-1.pdf',
+        year: 2026,
+      },
+      {
+        url: 'https://hyrox.com/wp-content/uploads/2026/11/HYS-VenueMap-Utrecht.pdf',
+        ext: 'pdf',
+        kind: 'pdf',
+        date: '2026-11-29',
+        filename: 'HYS-VenueMap-Utrecht.pdf',
+        year: 2026,
+      },
+    ];
+
+    // Dubai 2026 matches Dubai Nov 2026 PDF
+    assert.equal(
+      matchWpMediaForRace({ id: 'dubai-2026', name: 'HYROX Dubai', city: 'Dubai', date: '2026-11-27' }, media)?.filename,
+      'HYROX_Dubai_VenueMap_PRINT_2215x1864mm-1.pdf',
+    );
+    // Dubai 2024 does NOT match 2026 PDF (outside date window)
+    assert.equal(
+      matchWpMediaForRace({ id: 'dubai-2024', name: 'HYROX Dubai', city: 'Dubai', date: '2024-11-27' }, media),
+      null,
+    );
+    // Regular Utrecht does NOT match HYS (Youngstars) PDF
+    assert.equal(
+      matchWpMediaForRace({ id: 'utrecht-2026', name: 'HYROX Utrecht', city: 'Utrecht', date: '2026-11-26' }, media),
+      null,
+    );
+    // Youngstars Utrecht DOES match HYS PDF
+    assert.equal(
+      matchWpMediaForRace({ id: 'utrecht-youngstars-2026', name: 'HYROX Youngstars Utrecht', city: 'Utrecht', date: '2026-11-28' }, media)?.filename,
+      'HYS-VenueMap-Utrecht.pdf',
+    );
   });
 });
