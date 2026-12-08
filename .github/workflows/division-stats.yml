@@ -6,7 +6,7 @@ name: 📊 Division Stats (precomputed percentiles)
 
 on:
   schedule:
-    - cron: '41 2 * * *' # daily 02:41 UTC
+    - cron: '15 2 * * 2' # weekly Tuesday 02:15 UTC (off-peak, after weekend races wrap up)
   workflow_dispatch:
     inputs:
       force:
@@ -24,7 +24,7 @@ jobs:
   build:
     name: Build division_stats
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: 📦 Checkout repository
         uses: actions/checkout@v4

@@ -37,7 +37,7 @@ const opt = (name, fallback) => {
 const FORCE = flag('--force');
 const DRY = flag('--dry-run');
 const MAX_AGE_DAYS = Number(opt('--max-age-days', '7'));
-const PAUSE_MS = Number(opt('--pause-ms', '40'));
+const PAUSE_MS = Number(opt('--pause-ms', '250'));
 const ONLY = opt('--divisions', '')
   .split(',')
   .map((d) => d.trim().toUpperCase())
