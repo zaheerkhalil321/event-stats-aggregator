@@ -50,9 +50,9 @@ on:
         default: true
         type: boolean
       max_db_mb:
-        description: 'Stop filling splits once the database reaches this size in MB (protects the VPS disk)'
+        description: 'Stop filling splits once the database reaches this size in MB (protects the 10 GB DB volume)'
         required: false
-        default: '3500'
+        default: '7000'
         type: string
   schedule:
     - cron: '23 */6 * * *'
@@ -78,7 +78,7 @@ jobs:
       IN_SEASON: ${{ inputs.season || 'all' }}
       IN_MINUTES: ${{ inputs.minutes || '335' }}
       IN_MAX_RATE: ${{ inputs.max_rate || '6' }}
-      IN_MAX_DB_MB: ${{ inputs.max_db_mb || '3500' }}
+      IN_MAX_DB_MB: ${{ inputs.max_db_mb || '7000' }}
 
     steps:
       - name: 📦 Checkout repository

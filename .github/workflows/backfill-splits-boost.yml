@@ -20,9 +20,9 @@ on:
         default: '335'
         type: string
       max_db_mb:
-        description: 'Stop once the database reaches this size in MB (protects the VPS disk)'
+        description: 'Stop once the database reaches this size in MB (protects the 10 GB DB volume)'
         required: false
-        default: '3000'
+        default: '7000'
         type: string
 
 concurrency:
@@ -46,7 +46,7 @@ jobs:
       TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
       IN_SHARDS: ${{ inputs.shards }}
       IN_MINUTES: ${{ inputs.minutes || '335' }}
-      IN_MAX_DB_MB: ${{ inputs.max_db_mb || '3000' }}
+      IN_MAX_DB_MB: ${{ inputs.max_db_mb || '7000' }}
       SHARD_K: ${{ matrix.k }}
 
     steps:
