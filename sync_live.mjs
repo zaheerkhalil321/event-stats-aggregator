@@ -27,9 +27,9 @@ import { chromium } from 'playwright';
 import { createClient } from '@libsql/client';
 import { reconnectingClient } from './scripts/lib/db_retry.mjs';
 import { createMikaClient } from './scripts/lib/mika_http.mjs';
-import { assignDistinctNames, baseIdp, divisionLabel as waveDivision, extraWavesFor, isOverallWave, normalizeFinishTime, parseListPage, reassignByOwner, resolveCalendarRace } from './scripts/lib/mika_list.mjs';
+import { assignDistinctNames, baseIdp, divisionLabel as waveDivision, extraWavesFor, isOverallWave, normalizeFinishTime, parseListPage, reassignByOwner, resolveCalendarRace, waveFamily } from './scripts/lib/mika_list.mjs';
 import { raceOwners } from './scripts/lib/overall_owners.mjs';
-import { raceRegion } from './scripts/lib/startlist.mjs';
+import { relocateResult } from './scripts/lib/misfiled.mjs';
 import { STALE_MINUTES, STARTLIST_DDL, looksUnmatched, raceInStartlistWindow, racingFreshness, recordPassStats, refreshRacing, removeOldStartlists, syncStartlist } from './scripts/lib/live_tracking.mjs';
 import { laneFilter } from './scripts/lib/live_planner.mjs';
 import { cleanDisqualReason } from './scripts/lib/athlete_update_sql.mjs';
@@ -886,8 +886,10 @@ async function getRaceDivisionCounts(raceId) {
 // ─────────────────────────────────────────────────────────────────────────────
 /**
  * Map(result id -> race id) from the Overall lists of every race that runs at the same time as a
- * race we sync. mika sometimes files results of one of them in another's day wave; the Overall
- * list of the right race still names them.
+ * race we sync, anywhere in the world. mika sometimes files results of one of them in another's
+ * day wave (Barcelona teams in Düsseldorf; Dallas teams in Guangzhou, on another continent); the
+ * Overall list of the right race still names them. Also returns, per race, the families whose
+ * Overall list was read (Map raceId -> Set), which reassignByOwner uses as proof.
  */
 async function buildRaceOwners(seasonSlug, allGroups, targetGroups, sonstige) {
   const today = new Date().toISOString().slice(0, 10);
@@ -895,41 +897,43 @@ async function buildRaceOwners(seasonSlug, allGroups, targetGroups, sonstige) {
   const span = (g) => { const r = raceForGroup(g.label); return { g, r, from: r.date, to: r.end_date || r.date }; };
   const targeted = FORCE_RACE && FORCE_RACE.toLowerCase() !== 'all';
   const active = targetGroups.map(span).filter(x => x.from && x.from <= today && (targeted || x.to >= daysAgo(3)));
-  if (!active.length) return new Map();
+  if (!active.length) return { owners: new Map(), families: new Map() };
   const overlapping = allGroups.map(span).filter(x => x.from && active.some(a => x.from <= a.to && x.to >= a.from));
   // The Overall lists change slowly; between passes they are reused for up to 30 minutes.
   const CACHE = '.live-owner-cache.json';
   const raceIds = overlapping.map((x) => x.r.id).sort().join(',');
   try {
     const c = JSON.parse(fs.readFileSync(CACHE, 'utf8'));
-    if (c.races === raceIds && Date.now() - c.at < 30 * 60 * 1000) {
+    if (c.races === raceIds && Array.isArray(c.families) && Date.now() - c.at < 30 * 60 * 1000) {
       console.log(`🧭 Overall lists from ${Math.round((Date.now() - c.at) / 60000)} min ago reused: ${c.owners.length} results mapped to their race.`);
-      return new Map(c.owners);
+      return { owners: new Map(c.owners), families: new Map(c.families.map(([r, f]) => [r, new Set(f)])) };
     }
   } catch { /* no cache yet */ }
-  const { owners, racesWithOverall } = await raceOwners(mika, seasonSlug, overlapping.map((x) => ({ raceId: x.r.id, group: x.g })), sonstige);
+  const { owners, racesWithOverall, families } = await raceOwners(mika, seasonSlug, overlapping.map((x) => ({ raceId: x.r.id, group: x.g })), sonstige);
   if (!IS_TEST) {
-    try { fs.writeFileSync(CACHE, JSON.stringify({ at: Date.now(), races: raceIds, owners: [...owners] })); } catch { /* read again next pass */ }
+    try {
+      fs.writeFileSync(CACHE, JSON.stringify({ at: Date.now(), races: raceIds, owners: [...owners], families: [...families].map(([r, f]) => [r, [...f]]) }));
+    } catch { /* read again next pass */ }
   }
   console.log(`🧭 Overall lists read for ${racesWithOverall} race(s) running at the same time: ${owners.size} results mapped to their race.`);
-  return owners;
+  return { owners, families };
 }
 
 /**
- * Results that mika listed under the wrong race: move rows we already stored there to the right race
- * (keeping their splits); drop the copy when the right race already has the result.
+ * Results that mika listed under the wrong race: the copy we stored there goes to the right race
+ * (scripts/lib/misfiled.mjs). Runs after the moved results were stored in their race, so normally
+ * the copy's splits are merged into that row and the copy is dropped. A copy is dropped only when
+ * the right race holds the result, so a failed move never loses it.
  */
 async function relocateStoredResults(moved) {
+  if (IS_TEST) return;
+  const exec = (sql) => (turso ? turso.execute(sql) : runQuery(sql));
   for (const a of moved) {
-    const id = esc(baseIdp(a.mika_idp));
     try {
-      await runQuery(`UPDATE hyrox_athlete_results SET race_id = ${esc(a.race_id)}
-        WHERE race_id = ${esc(a.moved_from)} AND mika_idp = ${id}
-          AND NOT EXISTS (SELECT 1 FROM hyrox_athlete_results o WHERE o.race_id = ${esc(a.race_id)} AND o.mika_idp = ${id})`);
+      await relocateResult(exec, a.moved_from, a.race_id, a.mika_idp, { log: (m) => console.log(`      ⚠️ ${m}`) });
     } catch (err) {
       console.log(`      ⚠️ could not move ${a.full_name} (${a.mika_idp}): ${err.message}`);
     }
-    await runQuery(`DELETE FROM hyrox_athlete_results WHERE race_id = ${esc(a.moved_from)} AND mika_idp = ${id}`);
   }
 }
 
@@ -1046,13 +1050,12 @@ async function main() {
       } catch { /* the session just keeps going */ }
     }
 
-    // Races mika may mix up run in the same region on the same days. A lane reads the Overall lists of
-    // every such race, also those another lane syncs, so a mixed-up result still finds its race.
-    const laneRegions = new Set(targetGroups.map(g => raceRegion(raceForGroup(g.label))));
-    const ownerPool = IS_LANE ? allOptgroups.filter(g => laneRegions.has(raceRegion(raceForGroup(g.label)))) : allOptgroups;
-    const resultOwners = await buildRaceOwners(seasonSlug, ownerPool, targetGroups, sonstige).catch((err) => {
+    // mika may mix up any two races that run on the same days, also on different continents (Dallas
+    // teams were filed in Guangzhou's wave). Every lane reads the Overall lists of every race that
+    // overlaps its own, also those another lane syncs, so a mixed-up result still finds its race.
+    const { owners: resultOwners, families: overallFamilies } = await buildRaceOwners(seasonSlug, allOptgroups, targetGroups, sonstige).catch((err) => {
       console.log(`⚠️ Overall lists could not be read (${err.message}); results stay in the race of their wave.`);
-      return new Map();
+      return { owners: new Map(), families: new Map() };
     });
 
     const waveState = loadWaveState();
@@ -1100,7 +1103,8 @@ async function main() {
       entry.read = true;
       entry.complete = athletes.complete === true;
       entry.idps = new Set(athletes.map((a) => a.mika_idp).filter(Boolean));
-      const { kept, moved, skipped } = reassignByOwner(athletes, race.id, resultOwners);
+      const proven = overallFamilies.get(race.id)?.has(waveFamily(opt.val)) === true;
+      const { kept, moved, skipped } = reassignByOwner(athletes, race.id, resultOwners, { proven });
       if (athletes.length > 0) {
         console.log(`\n      ✅ Found ${athletes.length} athletes for [${opt.text}] (${sex})`);
         if (skipped) console.log(`      ⚠️ ${skipped} of ${athletes.length} results are claimed by another race's Overall list; too many to trust, kept in ${race.id}.`);
@@ -1109,8 +1113,8 @@ async function main() {
           const byRace = new Map();
           for (const a of moved) byRace.set(a.race_id, [...(byRace.get(a.race_id) ?? []), a]);
           console.log(`      🧭 ${moved.length} result(s) of [${opt.text}] belong to another race: ${[...byRace].map(([r, l]) => `${l.length} -> ${r}`).join(', ')}`);
-          await relocateStoredResults(moved);
           for (const list of byRace.values()) await upsertLiveAthletes(list);
+          await relocateStoredResults(moved);
         }
         const candidates = [...kept, ...moved].slice(0, ctx.effectiveSplitsLimit);
         ctx.enrich.push(...candidates.filter(a => !a.mika_idp || !ctx.doneIdps.has(a.mika_idp)));

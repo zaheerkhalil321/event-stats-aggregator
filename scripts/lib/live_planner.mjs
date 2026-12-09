@@ -53,8 +53,9 @@ export function estimateLoad({ waves = 10, peak = 0, stats = null }) {
 /**
  * races: [{ id, region, load }]. Returns lanes [{ lane, races: [id], load }] (lane 1 first).
  * Heaviest race first into the lightest lane (LPT). Between lanes of equal load a race prefers
- * one that already holds a race of its region: races mika mixes up (same region, same days) then
- * usually share a lane. The number of lanes is what the load needs, within 1..maxLanes.
+ * one that already holds a race of its region. Which lane a race lands in does not matter for
+ * mixed-up results: every lane reads the Overall lists of all races on the same days, worldwide
+ * (sync_live.mjs). The number of lanes is what the load needs, within 1..maxLanes.
  * Deterministic: the same input always gives the same plan.
  */
 export function planLanes(races, { budget = LANE_BUDGET_SECONDS, maxLanes = MAX_LANES } = {}) {

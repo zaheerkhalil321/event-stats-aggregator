@@ -410,10 +410,16 @@ export function buildOwnerMap(entries) {
 
 /**
  * Split one wave's results into those that stay in raceId and those another race's Overall list
- * claims. If more than maxShare of the wave would move, nothing moves (that points to a different
- * problem, such as a wrong race mapping) and `skipped` is true.
+ * claims (Map baseIdp -> raceId from buildOwnerMap; an id two races claim is not in it).
+ *
+ * `proven`: raceId's own Overall list of this wave's family was read. Then a claimed result is
+ * certainly not raceId's (its own Overall list would name it, and a claim by both races is dropped
+ * from the map), so every claimed result moves however many there are. Guangzhou 2026: mika filed
+ * 357 Dallas Doubles Men teams in Guangzhou's Friday wave, more than half of it.
+ * Without that proof, if more than maxShare of the wave would move, nothing moves (that points to
+ * a different problem, such as a wrong race mapping) and `skipped` is the number held back.
  */
-export function reassignByOwner(athletes, raceId, owner, { maxShare = 0.2 } = {}) {
+export function reassignByOwner(athletes, raceId, owner, { maxShare = 0.2, proven = false } = {}) {
   const moved = [];
   const kept = [];
   for (const a of athletes) {
@@ -421,8 +427,46 @@ export function reassignByOwner(athletes, raceId, owner, { maxShare = 0.2 } = {}
     if (to && to !== raceId) moved.push({ ...a, race_id: to, moved_from: raceId });
     else kept.push(a);
   }
-  if (moved.length && moved.length > Math.max(1, athletes.length * maxShare)) {
+  if (!proven && moved.length && moved.length > Math.max(1, athletes.length * maxShare)) {
     return { kept: athletes, moved: [], skipped: moved.length };
   }
   return { kept, moved, skipped: 0 };
+}
+
+/**
+ * Stored results that belong to another race (the nightly repair; it does not depend on how a
+ * result got into the wrong race or whether mika still lists it there).
+ *
+ * rows: stored results [{ id, race_id, mika_idp, division }] of the races whose Overall lists were read.
+ * owners: Map(baseIdp -> raceId) from buildOwnerMap.
+ * families: Map(raceId -> Set of waveFamily names) whose Overall list was read for that race.
+ * ownerRows: Map(`${raceId}|${baseIdp}` -> row id) of results the owning race already holds.
+ *
+ * A row moves when another race's Overall list claims it. Per race and family, like
+ * reassignByOwner: when the race's own Overall list of that family was read, every claimed row
+ * moves; otherwise more than maxShare of that race's family rows is held back and reported.
+ * Returns { moves: [{ row, to, ownerRowId }], held: [{ race_id, family, claimed, rows }] }.
+ */
+export function planMisfiledRepairs(rows, { owners, families = new Map(), ownerRows = new Map(), maxShare = 0.2 }) {
+  const groups = new Map();
+  for (const row of rows) {
+    const family = divisionFamily(row.division);
+    const key = `${row.race_id}|${family}`;
+    if (!groups.has(key)) groups.set(key, { race_id: String(row.race_id), family, rows: 0, claimed: [] });
+    const g = groups.get(key);
+    g.rows++;
+    const id = row.mika_idp ? baseIdp(row.mika_idp) : '';
+    const to = id ? owners.get(id) : undefined;
+    if (to && to !== String(row.race_id)) g.claimed.push({ row, to, ownerRowId: ownerRows.get(`${to}|${id}`) ?? null });
+  }
+  const moves = [];
+  const held = [];
+  for (const g of groups.values()) {
+    if (!g.claimed.length) continue;
+    const proven = families.get(g.race_id)?.has(g.family) === true;
+    if (!proven && g.claimed.length > Math.max(1, g.rows * maxShare)) {
+      held.push({ race_id: g.race_id, family: g.family, claimed: g.claimed.length, rows: g.rows });
+    } else moves.push(...g.claimed);
+  }
+  return { moves, held };
 }

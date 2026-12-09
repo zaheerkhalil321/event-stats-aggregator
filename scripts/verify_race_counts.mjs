@@ -6,13 +6,17 @@
  *   node scripts/verify_race_counts.mjs                       # races of the last 21 days
  *   node scripts/verify_race_counts.mjs --from 2026-09-01 --to 2026-10-31
  *   node scripts/verify_race_counts.mjs --race "Mexico City"  # one race (label contains this text)
- *   node scripts/verify_race_counts.mjs --fix                 # re-sync races with missing results
+ *   node scripts/verify_race_counts.mjs --fix                 # re-sync races with missing results and
+ *                                                              # move results stored under the wrong race
  *   node scripts/verify_race_counts.mjs --json report.json --markdown report.md
  *   node scripts/verify_race_counts.mjs --season season-7 --season-label 24/25 --from 2024-06-01   # an older season (report only)
  *
  * A race counts as "missing" when the site has more results than the database by more than
  * --threshold (default: 5 results or 0.5%, whichever is larger). Combined "Overall" and "ALL" waves
  * are skipped (they repeat other waves); waves mika lists under "sonstige" are added to their race.
+ * Results stored under the wrong race (mika filed them in another race's day wave while the races
+ * ran; Dallas teams in Guangzhou) are found with the Overall lists of the races in the date range and,
+ * with --fix, moved to their race (scripts/lib/misfiled.mjs). Without --fix they are only reported.
  * Exit code 2 when, after any --fix, a race is still missing results.
  */
 import dotenv from 'dotenv';
@@ -21,7 +25,9 @@ import { spawnSync } from 'node:child_process';
 import { createClient } from '@libsql/client';
 import { reconnectingClient } from './lib/db_retry.mjs';
 import { createMikaClient } from './lib/mika_http.mjs';
-import { baseIdp, divisionLabel, extraWavesFor, isOverallWave, parseListPage, parseSeasonGroups, resolveCalendarRace } from './lib/mika_list.mjs';
+import { baseIdp, divisionLabel, extraWavesFor, isOverallWave, parseListPage, parseSeasonGroups, planMisfiledRepairs, resolveCalendarRace } from './lib/mika_list.mjs';
+import { relocateResult } from './lib/misfiled.mjs';
+import { refreshRaceDivisionCounts } from './lib/race_division_counts.mjs';
 import { raceOwners, waveItems } from './lib/overall_owners.mjs';
 
 dotenv.config();
@@ -201,6 +207,74 @@ function compare(site, dbc) {
   return { rows, siteTotal, dbTotal: rows.reduce((a, r) => a + r.db, 0), missing, extra, missingOverLimit: missing > limit, limit };
 }
 
+/**
+ * Results stored under the wrong race. Reads the stored results of `raceIds`, plans the moves with
+ * the Overall lists (planMisfiledRepairs) and, with --fix, carries them out. Also lists results that
+ * two races hold while no Overall list says which one is right (reported only).
+ */
+async function repairMisfiled(raceIds, owners, families) {
+  const out = { moves: 0, moved: 0, merged: 0, kept: 0, byPair: {}, held: [], unresolved: [] };
+  if (!raceIds.length) return out;
+  const rows = [];
+  for (let i = 0; i < raceIds.length; i += 50) {
+    const ids = raceIds.slice(i, i + 50);
+    const r = await db.execute({
+      sql: `SELECT id, race_id, mika_idp, division, full_name FROM hyrox_athlete_results
+            WHERE mika_idp IS NOT NULL AND race_id IN (${ids.map(() => '?').join(',')})`,
+      args: ids,
+    });
+    rows.push(...r.rows.map((x) => ({ id: Number(x.id), race_id: String(x.race_id), mika_idp: String(x.mika_idp), division: String(x.division), full_name: String(x.full_name) })));
+  }
+  const ownerRows = new Map();
+  const racesOf = new Map();
+  for (const row of rows) {
+    const id = baseIdp(row.mika_idp);
+    ownerRows.set(`${row.race_id}|${id}`, row.id);
+    if (!racesOf.has(id)) racesOf.set(id, new Set());
+    racesOf.get(id).add(row.race_id);
+  }
+  const plan = planMisfiledRepairs(rows, { owners, families, ownerRows });
+  out.moves = plan.moves.length;
+  out.held = plan.held;
+  for (const m of plan.moves) {
+    const pair = `${m.row.race_id} -> ${m.to}`;
+    out.byPair[pair] = (out.byPair[pair] ?? 0) + 1;
+  }
+  // Two races hold one result and no Overall list settles it: report, never guess.
+  const planned = new Set(plan.moves.map((m) => baseIdp(m.row.mika_idp)));
+  for (const [id, set] of racesOf) {
+    if (set.size > 1 && !planned.has(id)) out.unresolved.push({ idp: id, races: [...set].sort() });
+  }
+  for (const [pair, n] of Object.entries(out.byPair)) console.log(`🧭 ${n} result(s) stored under the wrong race: ${pair}${FIX ? '' : ' (report only, run with --fix to move)'}`);
+  for (const h of out.held) console.log(`⚠️ ${h.race_id} ${h.family}: ${h.claimed} of ${h.rows} results are claimed by another race, but this race has no Overall list for them; too many to move without proof, left as they are.`);
+  if (out.unresolved.length) console.log(`⚠️ ${out.unresolved.length} result(s) are stored in two races and no Overall list says which is right (first: ${out.unresolved.slice(0, 3).map((u) => `${u.idp} in ${u.races.join(' + ')}`).join('; ')}).`);
+  if (!FIX || !plan.moves.length) return out;
+
+  const exec = (sql) => db.execute(sql);
+  const touched = new Set();
+  for (const m of plan.moves) {
+    try {
+      const r = await relocateResult(exec, m.row.race_id, m.to, m.row.mika_idp, { log: (msg) => console.log(`   ⚠️ ${msg}`) });
+      out[r]++;
+      if (r !== 'kept') touched.add(m.row.race_id).add(m.to);
+    } catch (err) {
+      out.kept++;
+      console.log(`   ⚠️ ${m.row.full_name} (${m.row.mika_idp}) not moved: ${err.message}`);
+    }
+  }
+  for (const raceId of touched) {
+    await db.execute({
+      sql: `UPDATE hyrox_races SET athletes_count = (
+              SELECT COALESCE(SUM(CASE WHEN division LIKE '%RELAY%' THEN 4 WHEN division LIKE '%DOUBLES%' THEN 2 ELSE 1 END), 0)
+              FROM hyrox_athlete_results WHERE race_id = ?) WHERE id = ?`,
+      args: [raceId, raceId],
+    });
+    await refreshRaceDivisionCounts(db, raceId);
+  }
+  console.log(`🧭 Wrong-race results: ${out.moved} moved, ${out.merged} already in their race (copy dropped), ${out.kept} left (could not move).`);
+  return out;
+}
+
 async function main() {
   const races = (await db.execute('SELECT id, name, city, date, end_date, season, status FROM hyrox_races')).rows;
   const groups = parseSeasonGroups((await mika.get(`${BASE}?pid=list`)).text);
@@ -219,17 +293,26 @@ async function main() {
 
   // 2. Which race each result belongs to, from the Overall lists of every race in the date range
   //    (also when only one race is checked, so a race running the same weekend is seen).
+  //    A race that started up to two weeks before --from can still overlap a checked race (Dallas
+  //    began two days before Guangzhou), so those are candidates too.
+  const overlapFrom = new Date(Date.parse(FROM) - 14 * 86_400_000).toISOString().slice(0, 10);
   const inRange = [];
   for (const group of groups) {
     if (group === sonstige) continue;
-    const candidates = races.filter((r) => String(r.date) >= FROM && String(r.date) <= TO && String(r.date) <= today);
-    const race = candidates.find((r) => resolveCalendarRace(group.label, candidates, String(r.date), SEASON_LABEL)?.id === r.id);
+    const candidates = races
+      .filter((r) => String(r.date) >= overlapFrom && String(r.date) <= TO && String(r.date) <= today)
+      .sort((x, y) => String(y.date).localeCompare(String(x.date))); // newest first: a city's latest race
+    const race = checks.find((c) => c.group === group)?.race ?? candidates.find((r) => resolveCalendarRace(group.label, candidates, String(r.date), SEASON_LABEL)?.id === r.id);
     if (race && checks.some((c) => String(race.date) <= String(c.race.end_date ?? c.race.date) && String(race.end_date ?? race.date) >= String(c.race.date))) {
       inRange.push({ raceId: String(race.id), group });
     }
   }
-  const { owners } = await raceOwners(mika, SEASON, inRange, sonstige);
+  const { owners, families } = await raceOwners(mika, SEASON, inRange, sonstige);
   console.log(`Overall lists of ${inRange.length} race(s) give ${owners.size} results a race.`);
+
+  // 2b. Results already stored under the wrong race go to their race before anything is counted
+  //     (only for the current season: older seasons are reported, see FIX).
+  const misfiled = await repairMisfiled([...new Set(inRange.map((r) => r.raceId))], owners, families);
 
   // 3. Site counts per race (results moved to the race whose Overall list claims them).
   const transfers = {};
@@ -280,7 +363,7 @@ async function main() {
   }
 
   const bad = report.filter((r) => r.missingOverLimit);
-  if (arg('json')) fs.writeFileSync(arg('json'), JSON.stringify({ checkedAt: new Date().toISOString(), from: FROM, to: TO, races: report }, null, 2));
+  if (arg('json')) fs.writeFileSync(arg('json'), JSON.stringify({ checkedAt: new Date().toISOString(), from: FROM, to: TO, misfiled, races: report }, null, 2));
   if (arg('markdown')) {
     const lines = [
       `Checked ${report.length} races of ${SEASON} (${FROM} to ${TO}) on ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC.`,
@@ -288,6 +371,14 @@ async function main() {
       bad.length ? `**${bad.length} race(s) still miss results:**` : 'All races match the results site.',
       '',
     ];
+    if (misfiled.moves || misfiled.held.length || misfiled.unresolved.length) {
+      lines.push('**Results stored under the wrong race** (mika filed them in another race\'s wave):');
+      for (const [pair, n] of Object.entries(misfiled.byPair)) lines.push(`- ${n}: ${pair}${FIX ? '' : ' (not moved: report only)'}`);
+      if (FIX && misfiled.moves) lines.push(`- done: ${misfiled.moved} moved, ${misfiled.merged} already in their race (copy dropped), ${misfiled.kept} could not be moved`);
+      for (const h of misfiled.held) lines.push(`- held back: ${h.race_id} ${h.family}, ${h.claimed} of ${h.rows} claimed by another race without proof from this race's own Overall list`);
+      if (misfiled.unresolved.length) lines.push(`- ${misfiled.unresolved.length} result(s) stored in two races with no Overall list to decide, e.g. ${misfiled.unresolved.slice(0, 5).map((u) => `${u.idp} (${u.races.join(' + ')})`).join(', ')}`);
+      lines.push('');
+    }
     for (const r of bad) {
       lines.push(`- **${r.race}** (${r.date}): site ${r.siteTotal}, database ${r.dbTotal}, missing ${r.missing} (by waves), ${r.overallMissing} (by Overall lists)`);
       for (const o of (r.overall || []).filter((x) => x.diff < 0)) lines.push(`  - Overall ${o.family} ${o.sex}: site ${o.site}, database ${o.db}`);
