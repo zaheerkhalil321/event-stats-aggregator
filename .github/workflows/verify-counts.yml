@@ -5,8 +5,8 @@ name: 🔎 Verify race counts
 # misses results afterwards, an issue labelled "data-check" is opened (or updated). When everything
 # matches again, that issue is closed.
 on:
-  schedule:
-    - cron: '41 4 * * *'   # 04:41 UTC, after the overnight race sessions
+  # Started on time by an Upstash QStash schedule (41 4 * * * UTC, zaheer321 account, US region) that calls the
+  # workflow_dispatch API: GitHub's own cron started these runs 9-11 hours late, in the busy daytime.
   workflow_dispatch:
     inputs:
       from:

@@ -5,8 +5,8 @@ name: 📊 Division Stats (precomputed percentiles)
 # count changed and the last build is under 7 days old, so a daily run is cheap.
 
 on:
-  schedule:
-    - cron: '15 2 * * 2' # weekly Tuesday 02:15 UTC (off-peak, after weekend races wrap up)
+  # Started on time by an Upstash QStash schedule (15 2 * * 2 UTC, zaheer321 account, US region) that calls the
+  # workflow_dispatch API: GitHub's own cron started these runs 9-11 hours late, in the busy daytime.
   workflow_dispatch:
     inputs:
       force:
