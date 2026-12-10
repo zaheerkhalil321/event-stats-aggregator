@@ -67,9 +67,14 @@ export function newDivisionAcc() {
 
 const bump = (map, key) => map.set(key, (map.get(key) || 0) + 1);
 
-/** Add one result row ({ total_time, skierg, ... }) to a division accumulator. */
+/**
+ * Add one result row ({ total_time, disqual_reason, skierg, ... }) to a division accumulator.
+ * A disqualified result counts as a row but its times are left out: a DSQ time (often a short
+ * course) would pull the percentiles and station medians down.
+ */
 export function addRow(acc, row) {
   acc.rowsTotal += 1;
+  if (row.disqual_reason != null && String(row.disqual_reason).trim() !== '') return;
   const t = row.total_time == null ? '' : String(row.total_time);
   if (t !== '' && HHMMSS.test(t)) bump(acc.pct, timeToSeconds(t));
   const sec = timeToSeconds(t);

@@ -360,3 +360,9 @@ test('normalizeFinishTime: Elite times over 60 minutes carry into hours', () => 
   assert.equal(normalizeFinishTime('1:02:03'), '01:02:03');
 });
 
+
+test('isTestResult: mika test rows are recognised, real names are not', async () => {
+  const { isTestResult } = await import('../scripts/lib/mika_list.mjs');
+  for (const n of ['Test, Test', 'test,test', 'Test Test', 'Ament-Éïâøȼÿð, Test-六글ﺽ漢И']) assert.equal(isTestResult(n), true, n);
+  for (const n of ['Testa, Maria', 'Test, Anna', 'Smith, Test', 'Amentes, Jo', '', null]) assert.equal(isTestResult(n), false, String(n));
+});

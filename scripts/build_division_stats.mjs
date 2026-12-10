@@ -50,6 +50,7 @@ const target = reconnectingClient(() => createClient({
 }));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const STATS_VERSION = 'v2-no-dsq';
 
 async function main() {
   const t0 = Date.now();
@@ -62,7 +63,8 @@ async function main() {
   const raceIds = counts.rows.map((r) => String(r.race_id));
   const fingerprint = crypto
     .createHash('sha1')
-    .update(counts.rows.map((r) => `${r.race_id}:${r.n}`).join('|') + `|${ONLY.join(',')}`)
+    // STATS_VERSION changes the fingerprint when the rules change (v2: DSQ times left out).
+    .update(`${STATS_VERSION}|` + counts.rows.map((r) => `${r.race_id}:${r.n}`).join('|') + `|${ONLY.join(',')}`)
     .digest('hex');
 
   if (!FORCE && !DRY) {
@@ -79,7 +81,7 @@ async function main() {
   }
 
   // 2. Read race by race and accumulate per division.
-  const cols = ['division', 'total_time', ...STATIONS].join(', ');
+  const cols = ['division', 'total_time', 'disqual_reason', ...STATIONS].join(', ');
   const divFilter = ONLY.length ? ` AND division IN (${ONLY.map(() => '?').join(', ')})` : '';
   const accs = new Map();
   let rows = 0;

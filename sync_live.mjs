@@ -27,7 +27,7 @@ import { chromium } from 'playwright';
 import { createClient } from '@libsql/client';
 import { reconnectingClient } from './scripts/lib/db_retry.mjs';
 import { createMikaClient } from './scripts/lib/mika_http.mjs';
-import { assignDistinctNames, baseIdp, divisionLabel as waveDivision, extraWavesFor, isOverallWave, normalizeFinishTime, parseListPage, reassignByOwner, resolveCalendarRace, waveFamily } from './scripts/lib/mika_list.mjs';
+import { assignDistinctNames, baseIdp, divisionLabel as waveDivision, extraWavesFor, isOverallWave, isTestResult, normalizeFinishTime, parseListPage, reassignByOwner, resolveCalendarRace, waveFamily } from './scripts/lib/mika_list.mjs';
 import { raceOwners } from './scripts/lib/overall_owners.mjs';
 import { relocateResult } from './scripts/lib/misfiled.mjs';
 import { STALE_MINUTES, STARTLIST_DDL, looksUnmatched, raceInStartlistWindow, racingFreshness, recordPassStats, refreshRacing, removeOldStartlists, syncStartlist } from './scripts/lib/live_tracking.mjs';
@@ -298,7 +298,10 @@ async function scrapeWaveDirect(page, seasonSlug, raceId, waveText, waveVal, sex
     }
   }
 
-  return athletes;
+  // mika's test rows ("Test, Test", "Ament-…") are not results.
+  const real = athletes.filter((a) => !isTestResult(a.full_name));
+  real.complete = athletes.complete;
+  return real;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -964,7 +967,7 @@ async function siteWaveTotal(seasonSlug, waveVal, sex) {
   const r = await mika.get(`https://results.hyrox.com/${seasonSlug}/?event=${waveVal}&pid=list&num_results=100&search[sex]=${sex}&page=1`);
   if (!r?.text) return { total: null, exact: false };
   const page = parseListPage(r.text);
-  const real = page.items.filter(i => !/^Ament-/.test(i.name || '')).length;
+  const real = page.items.filter(i => !isTestResult(i.name)).length;
   if (page.items.length < 100) return { total: real, exact: true };
   if (page.total && !page.totalIsLowerBound) return { total: page.total, exact: true };
   return { total: null, exact: false };

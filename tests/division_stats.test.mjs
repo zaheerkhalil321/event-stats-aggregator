@@ -71,3 +71,15 @@ test('station medians ignore empty and zero splits', () => {
   assert.equal(n.rowing, 1);
   assert.equal(med.wall_balls, 0);
 });
+
+test('addRow: a disqualified result counts as a row but adds no times', async () => {
+  const { newDivisionAcc, addRow, divisionRow } = await import('../scripts/lib/division_stats.mjs');
+  const acc = newDivisionAcc();
+  addRow(acc, { total_time: '01:00:00', skierg: '00:04:00' });
+  addRow(acc, { total_time: '00:30:00', skierg: '00:02:00', disqual_reason: 'Missing station' });
+  addRow(acc, { total_time: '01:10:00', disqual_reason: '' });
+  const r = divisionRow('HYROX MEN', acc);
+  assert.equal(r.rows_total, 3);
+  assert.equal(r.valid_total, 2);
+  assert.ok(r.p10 >= 3600, 'the 30-minute DSQ time does not pull the fastest percentile down');
+});

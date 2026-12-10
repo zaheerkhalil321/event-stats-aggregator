@@ -131,6 +131,15 @@ export const isOverallWave = (val) => /_[A-Z]*OVERAL+(_\d+)?$/i.test(String(val 
 // mika idps themselves never contain "_", so the athlete is identified by the part before it.
 export const baseIdp = (idp) => String(idp ?? '').split('_')[0];
 
+/**
+ * mika's test entries, not real results: "Ament-…" rows and "Test, Test" (stored in Utrecht
+ * Youngstars, Shenzhen, Rio, Anaheim). Never stored, never counted.
+ */
+export function isTestResult(name) {
+  const n = String(name ?? '').trim();
+  return /^Ament-/i.test(n) || /^test\s*,?\s*test$/i.test(n);
+}
+
 // One entry per athlete, preferring the day-wave entry (exact wave code) over the overall one.
 export function dedupeItems(items) {
   const byAthlete = new Map();

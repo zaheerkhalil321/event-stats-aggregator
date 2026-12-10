@@ -16,7 +16,7 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import { createClient } from '@libsql/client';
 import { createMikaClient } from './lib/mika_http.mjs';
-import { baseIdp, extraWavesFor, isOverallWave, parseSeasonGroups, resolveCalendarRace } from './lib/mika_list.mjs';
+import { baseIdp, extraWavesFor, isOverallWave, isTestResult, parseSeasonGroups, resolveCalendarRace } from './lib/mika_list.mjs';
 import { waveItems } from './lib/overall_owners.mjs';
 
 const args = process.argv.slice(2);
@@ -58,7 +58,7 @@ for (const { group, race } of checks) {
   for (const w of waves) {
     for (const sex of /DOUBLES|RELAY/i.test(w.text) ? ['M', 'W', 'X'] : ['M', 'W']) {
       for (const it of await waveItems(mika, SEASON, w.val, sex)) {
-        if (/^Ament-/.test(it.name || '')) continue; // mika's test rows
+        if (isTestResult(it.name)) continue; // mika's test rows
         const id = baseIdp(it.idp);
         ids.add(id);
         if (!owner.has(id)) owner.set(id, String(race.id));

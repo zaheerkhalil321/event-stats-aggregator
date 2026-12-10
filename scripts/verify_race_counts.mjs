@@ -25,7 +25,7 @@ import { spawnSync } from 'node:child_process';
 import { createClient } from '@libsql/client';
 import { reconnectingClient } from './lib/db_retry.mjs';
 import { createMikaClient } from './lib/mika_http.mjs';
-import { baseIdp, divisionLabel, extraWavesFor, isOverallWave, parseListPage, parseSeasonGroups, planMisfiledRepairs, resolveCalendarRace } from './lib/mika_list.mjs';
+import { baseIdp, divisionLabel, extraWavesFor, isOverallWave, isTestResult, parseListPage, parseSeasonGroups, planMisfiledRepairs, resolveCalendarRace } from './lib/mika_list.mjs';
 import { relocateResult } from './lib/misfiled.mjs';
 import { refreshRaceDivisionCounts } from './lib/race_division_counts.mjs';
 import { raceOwners, waveItems } from './lib/overall_owners.mjs';
@@ -61,7 +61,7 @@ const db = reconnectingClient(() => createClient({ url: process.env.TURSO_DATABA
 const mika = createMikaClient({ rate: Number(arg('rate', '1.5')), maxRate: 3, log: () => {} });
 
 
-const isTestRow = (item) => /^Ament-/.test(item.name || '');
+const isTestRow = (item) => isTestResult(item.name);
 
 async function listPage(wave, sex, page) {
   const r = await mika.get(`${BASE}?event=${wave}&pid=list&num_results=100&search[sex]=${sex}&page=${page}`);
