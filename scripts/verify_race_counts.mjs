@@ -215,15 +215,20 @@ function compare(site, dbc) {
 async function repairMisfiled(raceIds, owners, families) {
   const out = { moves: 0, moved: 0, merged: 0, kept: 0, byPair: {}, held: [], unresolved: [] };
   if (!raceIds.length) return out;
+  // One race at a time, 5000 rows per query: a single answer for all races of three weeks is too
+  // large for the database (RESPONSE_TOO_LARGE, 24 races / 100k+ rows).
   const rows = [];
-  for (let i = 0; i < raceIds.length; i += 50) {
-    const ids = raceIds.slice(i, i + 50);
-    const r = await db.execute({
-      sql: `SELECT id, race_id, mika_idp, division, full_name FROM hyrox_athlete_results
-            WHERE mika_idp IS NOT NULL AND race_id IN (${ids.map(() => '?').join(',')})`,
-      args: ids,
-    });
-    rows.push(...r.rows.map((x) => ({ id: Number(x.id), race_id: String(x.race_id), mika_idp: String(x.mika_idp), division: String(x.division), full_name: String(x.full_name) })));
+  for (const raceId of raceIds) {
+    for (let lastId = 0; ;) {
+      const r = await db.execute({
+        sql: `SELECT id, mika_idp, division FROM hyrox_athlete_results
+              WHERE race_id = ? AND mika_idp IS NOT NULL AND id > ? ORDER BY id LIMIT 5000`,
+        args: [raceId, lastId],
+      });
+      for (const x of r.rows) rows.push({ id: Number(x.id), race_id: raceId, mika_idp: String(x.mika_idp), division: String(x.division) });
+      if (r.rows.length < 5000) break;
+      lastId = Number(r.rows[r.rows.length - 1].id);
+    }
   }
   const ownerRows = new Map();
   const racesOf = new Map();
@@ -259,7 +264,7 @@ async function repairMisfiled(raceIds, owners, families) {
       if (r !== 'kept') touched.add(m.row.race_id).add(m.to);
     } catch (err) {
       out.kept++;
-      console.log(`   ⚠️ ${m.row.full_name} (${m.row.mika_idp}) not moved: ${err.message}`);
+      console.log(`   ⚠️ ${m.row.mika_idp} (${m.row.race_id} -> ${m.to}) not moved: ${err.message}`);
     }
   }
   for (const raceId of touched) {
@@ -312,7 +317,11 @@ async function main() {
 
   // 2b. Results already stored under the wrong race go to their race before anything is counted
   //     (only for the current season: older seasons are reported, see FIX).
-  const misfiled = await repairMisfiled([...new Set(inRange.map((r) => r.raceId))], owners, families);
+  // A failure here must not stop the count check itself.
+  const misfiled = await repairMisfiled([...new Set(inRange.map((r) => r.raceId))], owners, families).catch((err) => {
+    console.log(`⚠️ Wrong-race check failed: ${err.message}`);
+    return { moves: 0, moved: 0, merged: 0, kept: 0, byPair: {}, held: [], unresolved: [], error: err.message };
+  });
 
   // 3. Site counts per race (results moved to the race whose Overall list claims them).
   const transfers = {};
@@ -371,6 +380,7 @@ async function main() {
       bad.length ? `**${bad.length} race(s) still miss results:**` : 'All races match the results site.',
       '',
     ];
+    if (misfiled.error) lines.push(`**Wrong-race check failed:** ${misfiled.error}`, '');
     if (misfiled.moves || misfiled.held.length || misfiled.unresolved.length) {
       lines.push('**Results stored under the wrong race** (mika filed them in another race\'s wave):');
       for (const [pair, n] of Object.entries(misfiled.byPair)) lines.push(`- ${n}: ${pair}${FIX ? '' : ' (not moved: report only)'}`);
