@@ -41,7 +41,10 @@ jobs:
         if: steps.status.outputs.count != '0'
         env:
           GH_TOKEN: ${{ github.token }}
-          REPORT: ${{ steps.status.outputs.report }}
+          # The mention makes GitHub email the owner (a new issue alone only reaches repo watchers).
+          REPORT: |
+            @${{ github.repository_owner }}
+            ${{ steps.status.outputs.report }}
         run: |
           gh label create vps-health --repo "$GITHUB_REPOSITORY" --color B60205 --description "VPS disk, database or backups need attention" 2>/dev/null || true
           num=$(gh issue list --repo "$GITHUB_REPOSITORY" --label vps-health --state open --json number --jq '.[0].number')
