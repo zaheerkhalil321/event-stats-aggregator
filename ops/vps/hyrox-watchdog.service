@@ -1,0 +1,7 @@
+[Unit]
+Description=HYROX database watchdog (emails the owner when sqld is stuck, down or crashing)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/bin/hyrox-watchdog.py
+TimeoutStartSec=170
