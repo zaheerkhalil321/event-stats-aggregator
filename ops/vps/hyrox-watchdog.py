@@ -39,6 +39,8 @@ ENV_FILE = os.environ.get("WATCHDOG_ENV", "/etc/hyrox-watchdog.env")
 STATE_FILE = os.environ.get("WATCHDOG_STATE", "/var/lib/hyrox-watchdog/state.json")
 DATA_MNT = "/mnt/hyrox_db_data"
 REMIND_EVERY_S = 60 * 60
+# Resend sits behind Cloudflare, which refuses Python's default User-Agent (403, error 1010).
+USER_AGENT = "hyrox-watchdog/1.0"
 READ_TIMEOUT_S = 10
 WRITE_TIMEOUT_S = 15
 
@@ -75,7 +77,7 @@ def pipeline(env, sqls, timeout):
     """Runs statements in one HTTP pipeline. Returns (ok, ms, error)."""
     url = env.get("DB_URL", "http://127.0.0.1:8080").rstrip("/").replace("libsql://", "https://") + "/v2/pipeline"
     body = json.dumps({"requests": [{"type": "execute", "stmt": {"sql": s}} for s in sqls] + [{"type": "close"}]}).encode()
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
     if env.get("DB_TOKEN"):
         headers["Authorization"] = "Bearer " + env["DB_TOKEN"]
     t0 = time.time()
@@ -183,7 +185,11 @@ def send_mail(env, subject, text):
     req = urllib.request.Request(
         "https://api.resend.com/emails",
         data=body,
-        headers={"Authorization": "Bearer " + env["RESEND_API_KEY"], "Content-Type": "application/json"},
+        headers={
+            "Authorization": "Bearer " + env["RESEND_API_KEY"],
+            "Content-Type": "application/json",
+            "User-Agent": USER_AGENT,
+        },
         method="POST",
     )
     try:
@@ -202,7 +208,7 @@ def heartbeat(env):
     if not url:
         return
     try:
-        urllib.request.urlopen(url, timeout=10).read()
+        urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT}), timeout=10).read()
     except Exception as e:
         print(f"Heartbeat ping failed: {e}", file=sys.stderr)
 
