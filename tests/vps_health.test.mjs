@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pipelineUrl, queryProblem, statusProblems } from '../scripts/lib/vps_health.mjs';
+import { pipelineUrl, queryProblem, statusProblems, writeProblem } from '../scripts/lib/vps_health.mjs';
 
 const NOW = Date.parse('2026-12-12T10:30:00Z');
 const healthy = {
@@ -62,4 +62,11 @@ test('query test: fast is fine, slow or failed is a problem', () => {
 test('pipeline URL from libsql:// and https:// URLs', () => {
   assert.equal(pipelineUrl('libsql://db.example.com'), 'https://db.example.com/v2/pipeline');
   assert.equal(pipelineUrl('https://db.example.com/'), 'https://db.example.com/v2/pipeline');
+});
+
+test('writeProblem: flags a write lock that is stuck or slow', () => {
+  assert.equal(writeProblem({ ok: true, ms: 150 }), null);
+  assert.match(writeProblem({ ok: false, ms: 30_000, error: 'no answer within 30 s' }), /holding the lock/);
+  assert.match(writeProblem({ ok: true, ms: 15_000 }), /took 15 s/);
+  assert.equal(writeProblem(null), null);
 });

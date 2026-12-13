@@ -69,6 +69,17 @@ export function queryProblem(r) {
   return null;
 }
 
+/**
+ * Problem for the outside write test (BEGIN IMMEDIATE + ROLLBACK: takes the write lock, changes
+ * nothing). Reads can work while writes hang, when a stuck write transaction keeps the lock.
+ */
+export function writeProblem(r) {
+  if (!r) return null;
+  if (!r.ok) return `The database cannot start a write from GitHub: ${r.error ?? 'no answer'}. Reads may still work, but a stuck write is holding the lock, so nothing new is saved and nobody can log in. \`systemctl restart sqld\` on the VPS.`;
+  if (r.ms > LIMITS.querySlowMs) return `Starting a write from GitHub took ${Math.round(r.ms / 1000)} s. Another write is holding the lock for a long time.`;
+  return null;
+}
+
 /** HTTP pipeline URL of a libsql:// or https:// database URL. */
 export function pipelineUrl(dbUrl) {
   return `${String(dbUrl).trim().replace(/^libsql:\/\//, 'https://').replace(/\/+$/, '')}/v2/pipeline`;
