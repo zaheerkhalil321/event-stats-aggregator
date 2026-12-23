@@ -29,6 +29,8 @@ import { baseIdp, divisionLabel, extraWavesFor, isOverallWave, isTestResult, par
 import { relocateResult } from './lib/misfiled.mjs';
 import { refreshRaceDivisionCounts } from './lib/race_division_counts.mjs';
 import { raceOwners, waveItems } from './lib/overall_owners.mjs';
+import { planExtraCleanup } from './lib/extra_results.mjs';
+import { planOverallFill } from './lib/overall_fill.mjs';
 
 dotenv.config();
 
@@ -120,7 +122,17 @@ async function countWave(wave, sex) {
  * result that another race's Overall list claims is counted for that race instead (mika sometimes
  * files a race's results in another race's day wave); those go into `transfers[raceId][division]`.
  */
+// Result ids each race's lists name (day waves and Overall lists), filled while counting; a race is
+// in listsRead only when its day waves were read item by item (see siteCounts).
+const listedByRace = new Map();
+const listsRead = new Set();
+const listedIn = (raceId) => {
+  if (!listedByRace.has(raceId)) listedByRace.set(raceId, new Set());
+  return listedByRace.get(raceId);
+};
+
 async function siteCounts(group, sonstige, raceId, owners, transfers) {
+  if (owners.size) listsRead.add(raceId);
   const waves = [...group.options, ...extraWavesFor(group, sonstige)].filter(
     (o) => !isOverallWave(o.val) && !/OVERALL/i.test(o.text) && o.text.trim().toUpperCase() !== 'ALL',
   );
@@ -138,6 +150,7 @@ async function siteCounts(group, sonstige, raceId, owners, transfers) {
         n = 0;
         for (const it of items) {
           const to = owners.get(baseIdp(it.idp));
+          listedIn(to ?? raceId).add(baseIdp(it.idp));
           if (to && to !== raceId) {
             transfers[to] ??= {};
             transfers[to][div] = (transfers[to][div] ?? 0) + 1;
@@ -191,7 +204,9 @@ function compareOverall(overall, dbc) {
 
 async function dbCounts(raceId) {
   const r = await db.execute({
-    sql: 'SELECT division, COUNT(*) AS n FROM hyrox_athlete_results WHERE race_id = ? GROUP BY division',
+    // Disqualified results stay stored (marked, scripts/lib/live_dsq.mjs) but the site does not list them.
+    sql: `SELECT division, COUNT(*) AS n FROM hyrox_athlete_results
+          WHERE race_id = ? AND (disqual_reason IS NULL OR TRIM(disqual_reason) = '') GROUP BY division`,
     args: [raceId],
   });
   return Object.fromEntries(r.rows.map((x) => [String(x.division), Number(x.n)]));
@@ -280,6 +295,127 @@ async function repairMisfiled(raceIds, owners, families) {
   return out;
 }
 
+/**
+ * Extra results of one race after it ended (scripts/lib/extra_results.mjs): test rows, one result
+ * stored twice, copies another race lists and stores. With --fix they are deleted; every deleted row
+ * goes into the JSON report whole (the workflow keeps it as an artifact), so it can be put back.
+ * Results the site no longer lists are reported only.
+ */
+async function cleanupExtras(raceId) {
+  const r = await db.execute({
+    sql: `SELECT id, mika_idp, full_name, division, disqual_reason, overall_rank, age_group,
+            run_1, skierg, wall_balls,
+            (station_ranks IS NOT NULL) AS station_ranks, (cumulative_times IS NOT NULL) AS cumulative_times,
+            (team_members IS NOT NULL) AS team_members
+          FROM hyrox_athlete_results WHERE race_id = ?`,
+    args: [raceId],
+  });
+  const rows = r.rows.map((x) => ({
+    ...x,
+    station_ranks: Number(x.station_ranks) ? 1 : null,
+    cumulative_times: Number(x.cumulative_times) ? 1 : null,
+    team_members: Number(x.team_members) ? 1 : null,
+  }));
+  const listed = listsRead.has(raceId) ? listedIn(raceId) : null;
+
+  // Ids this race does not list but another race both lists and stores.
+  const storedElsewhere = new Map();
+  if (listed) {
+    const notListed = [...new Set(rows.filter((x) => x.mika_idp && !listed.has(String(x.mika_idp))).map((x) => String(x.mika_idp)))];
+    for (let i = 0; i < notListed.length; i += 200) {
+      const chunk = notListed.slice(i, i + 200);
+      const o = await db.execute({
+        sql: `SELECT race_id, mika_idp FROM hyrox_athlete_results WHERE race_id != ? AND mika_idp IN (${chunk.map(() => '?').join(',')})`,
+        args: [raceId, ...chunk],
+      });
+      for (const x of o.rows) {
+        const other = String(x.race_id);
+        if (listsRead.has(other) && listedIn(other).has(String(x.mika_idp))) storedElsewhere.set(String(x.mika_idp), other);
+      }
+    }
+  }
+
+  const plan = planExtraCleanup(rows, { listed, storedElsewhere });
+  const out = {
+    planned: plan.drop.length,
+    byKind: plan.drop.reduce((a, d) => ({ ...a, [d.kind]: (a[d.kind] ?? 0) + 1 }), {}),
+    held: plan.held,
+    unlisted: plan.unlisted.map((x) => ({ id: Number(x.id), mika_idp: x.mika_idp, full_name: x.full_name, division: x.division })),
+    deleted: 0,
+    deletedRows: [],
+  };
+  if (plan.tooMany) console.log(`   ⚠️ ${raceId}: ${plan.held} extra result(s) found, too many to delete safely; report only.`);
+  if (!FIX || !plan.drop.length) return out;
+
+  const ids = plan.drop.map((d) => Number(d.row.id));
+  const why = new Map(plan.drop.map((d) => [Number(d.row.id), { kind: d.kind, keep: d.keep ?? null, race: d.race ?? null }]));
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100);
+    const ph = chunk.map(() => '?').join(',');
+    const full = await db.execute({ sql: `SELECT * FROM hyrox_athlete_results WHERE race_id = ? AND id IN (${ph})`, args: [raceId, ...chunk] });
+    for (const x of full.rows) out.deletedRows.push({ ...why.get(Number(x.id)), row: { ...x } });
+    const del = await db.execute({ sql: `DELETE FROM hyrox_athlete_results WHERE race_id = ? AND id IN (${ph})`, args: [raceId, ...chunk] });
+    out.deleted += Number(del.rowsAffected ?? 0);
+  }
+  await db.execute({
+    sql: `UPDATE hyrox_races SET athletes_count = (
+            SELECT COALESCE(SUM(CASE WHEN division LIKE '%RELAY%' THEN 4 WHEN division LIKE '%DOUBLES%' THEN 2 ELSE 1 END), 0)
+            FROM hyrox_athlete_results WHERE race_id = ?) WHERE id = ?`,
+    args: [raceId, raceId],
+  });
+  await refreshRaceDivisionCounts(db, raceId);
+  console.log(`   🧹 ${raceId}: ${out.deleted} extra result(s) deleted (${Object.entries(out.byKind).map(([k, n]) => `${n} ${k}`).join(', ')})`);
+  return out;
+}
+
+/**
+ * Results the Overall lists have and the database does not, added from the Overall list itself
+ * (scripts/lib/overall_fill.mjs): a re-sync reads day lists only and cannot find them. With --fix.
+ */
+async function fillFromOverall(group, sonstige, raceId, overallRows, owners) {
+  const out = { added: 0, held: 0, byDivision: {} };
+  const short = overallRows.filter((r) => r.diff < 0);
+  if (!short.length) return out;
+  const waves = [...group.options, ...extraWavesFor(group, sonstige)].filter((o) => isOverallWave(o.val) && !/^ALL__/i.test(o.val));
+  for (const { family, sex } of short) {
+    for (const w of waves.filter((x) => FAMILY_OF_PREFIX[x.val.split('_')[0]] === family)) {
+      const items = await waveItems(mika, SEASON, w.val, sex);
+      const ids = [...new Set(items.map((i) => baseIdp(i.idp)).filter(Boolean))];
+      const storedAnywhere = new Set();
+      for (let i = 0; i < ids.length; i += 200) {
+        const chunk = ids.slice(i, i + 200);
+        const r = await db.execute({ sql: `SELECT DISTINCT mika_idp FROM hyrox_athlete_results WHERE mika_idp IN (${chunk.map(() => '?').join(',')})`, args: chunk });
+        for (const x of r.rows) storedAnywhere.add(String(x.mika_idp));
+      }
+      const { rows, held } = planOverallFill(items, { family, sex, raceId, storedAnywhere, owners });
+      out.held += held;
+      if (held) console.log(`   ⚠️ ${raceId} ${family} ${sex}: ${held} result(s) only in the Overall list, too many to add safely; report only.`);
+      for (const row of rows) {
+        const r = await db.execute({
+          sql: `INSERT INTO hyrox_athlete_results (race_id, full_name, division, gender, nationality, age_group, total_time, mika_idp)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+          args: [row.race_id, row.full_name, row.division, row.gender, row.nationality, row.age_group, row.total_time, row.mika_idp],
+        });
+        if (Number(r.rowsAffected ?? 0)) {
+          out.added++;
+          out.byDivision[row.division] = (out.byDivision[row.division] ?? 0) + 1;
+        }
+      }
+    }
+  }
+  if (out.added) {
+    await db.execute({
+      sql: `UPDATE hyrox_races SET athletes_count = (
+              SELECT COALESCE(SUM(CASE WHEN division LIKE '%RELAY%' THEN 4 WHEN division LIKE '%DOUBLES%' THEN 2 ELSE 1 END), 0)
+              FROM hyrox_athlete_results WHERE race_id = ?) WHERE id = ?`,
+      args: [raceId, raceId],
+    });
+    await refreshRaceDivisionCounts(db, raceId);
+    console.log(`   ➕ ${raceId}: ${out.added} result(s) added from the Overall lists (${Object.entries(out.byDivision).map(([d, n]) => `${n} ${d}`).join(', ')})`);
+  }
+  return out;
+}
+
 async function main() {
   const races = (await db.execute('SELECT id, name, city, date, end_date, season, status FROM hyrox_races')).rows;
   const groups = parseSeasonGroups((await mika.get(`${BASE}?pid=list`)).text);
@@ -313,6 +449,7 @@ async function main() {
     }
   }
   const { owners, families } = await raceOwners(mika, SEASON, inRange, sonstige);
+  for (const [id, raceId] of owners) listedIn(raceId).add(id);
   console.log(`Overall lists of ${inRange.length} race(s) give ${owners.size} results a race.`);
 
   // 2b. Results already stored under the wrong race go to their race before anything is counted
@@ -359,9 +496,34 @@ async function main() {
       overallRows = compareOverall(overall, await dbCounts(String(race.id)));
       markMissing();
     }
+    // Extra results, once the race is over (the site's lists are final by then).
+    let cleanup = null;
+    if (String(race.end_date ?? race.date) < today) {
+      cleanup = await cleanupExtras(String(race.id)).catch((err) => ({ error: err.message }));
+      if (cleanup.deleted) {
+        result = compare(site, await dbCounts(String(race.id)));
+        overallRows = compareOverall(overall, await dbCounts(String(race.id)));
+        markMissing();
+      }
+    }
+    // Too many results counts as a difference too, unless mika's own Overall lists agree with the
+    // database (some day lists come back empty while the Overall list is complete: Helsinki 2026).
+    const overallExtra = overallRows.reduce((a, r) => a + Math.max(0, r.diff), 0);
+    result.extraOverLimit = result.extra > result.limit && (overallRows.length === 0 || overallExtra > result.limit);
+    result.overallExtra = overallExtra;
+    // Still short by the Overall lists: add what only the Overall list has.
+    let overallFill = null;
+    if (FIX && overallMissing() > 0) {
+      overallFill = await fillFromOverall(group, sonstige, String(race.id), overallRows, owners).catch((err) => ({ error: err.message }));
+      if (overallFill.added) {
+        result = compare(site, await dbCounts(String(race.id)));
+        overallRows = compareOverall(overall, await dbCounts(String(race.id)));
+        markMissing();
+      }
+    }
     const moved = Object.values(transfers[String(race.id)] ?? {}).reduce((a, n) => a + n, 0);
-    report.push({ race: String(race.id), label: group.label, date: String(race.date), status: String(race.status), fixed, movedIn: moved, ...result, overall: overallRows });
-    const mark = result.missingOverLimit ? '❌' : result.extra > result.limit ? '⚠️ ' : '✅';
+    report.push({ race: String(race.id), label: group.label, date: String(race.date), status: String(race.status), fixed, movedIn: moved, ...result, overall: overallRows, cleanup, overallFill });
+    const mark = result.missingOverLimit ? '❌' : result.extraOverLimit ? '⚠️ ' : '✅';
     console.log(`${mark} ${String(race.id).padEnd(30)} site ${String(result.siteTotal).padStart(6)}  db ${String(result.dbTotal).padStart(6)}  missing ${String(result.missing).padStart(5)}  extra ${String(result.extra).padStart(5)}  | overall lists: missing ${result.overallMissing}${moved ? `  | ${moved} filed by mika under another race` : ''}`);
     for (const r of overallRows.filter((x) => x.diff < 0)) {
       console.log(`     overall ${(r.family + ' ' + r.sex).padEnd(26)} site ${String(r.site).padStart(6)}  db ${String(r.db).padStart(6)}  ${r.diff}`);
@@ -372,12 +534,16 @@ async function main() {
   }
 
   const bad = report.filter((r) => r.missingOverLimit);
+  const tooMany = report.filter((r) => !r.missingOverLimit && r.extraOverLimit);
+  const cleaned = report.filter((r) => r.cleanup && (r.cleanup.planned || r.cleanup.held || r.cleanup.unlisted?.length || r.cleanup.error));
   if (arg('json')) fs.writeFileSync(arg('json'), JSON.stringify({ checkedAt: new Date().toISOString(), from: FROM, to: TO, misfiled, races: report }, null, 2));
   if (arg('markdown')) {
     const lines = [
       `Checked ${report.length} races of ${SEASON} (${FROM} to ${TO}) on ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC.`,
       '',
-      bad.length ? `**${bad.length} race(s) still miss results:**` : 'All races match the results site.',
+      bad.length || tooMany.length
+        ? [bad.length ? `**${bad.length} race(s) still miss results.**` : '', tooMany.length ? `**${tooMany.length} race(s) hold more results than the site.**` : ''].filter(Boolean).join(' ')
+        : 'All races match the results site.',
       '',
     ];
     if (misfiled.error) lines.push(`**Wrong-race check failed:** ${misfiled.error}`, '');
@@ -394,10 +560,39 @@ async function main() {
       for (const o of (r.overall || []).filter((x) => x.diff < 0)) lines.push(`  - Overall ${o.family} ${o.sex}: site ${o.site}, database ${o.db}`);
       for (const d of r.rows.filter((x) => x.diff < 0)) lines.push(`  - ${d.division}: site ${d.site}, database ${d.db}`);
     }
+    if (tooMany.length) {
+      lines.push('', '**More results than the site** (disqualified results not counted):');
+      for (const r of tooMany) {
+        lines.push(`- **${r.race}** (${r.date}): site ${r.siteTotal}, database ${r.dbTotal}, extra ${r.extra} (by waves), ${r.overallExtra} (by Overall lists)`);
+        for (const d of r.rows.filter((x) => x.diff > 0)) lines.push(`  - ${d.division}: site ${d.site}, database ${d.db}`);
+      }
+    }
+    const filled = report.filter((r) => r.overallFill && (r.overallFill.added || r.overallFill.held || r.overallFill.error));
+    if (filled.length) {
+      lines.push('', '**Results only mika\'s Overall lists had** (day lists empty or short):');
+      for (const r of filled) {
+        const f = r.overallFill;
+        lines.push(`- ${r.race}: ${f.error ? `failed: ${f.error}` : `${f.added} added${f.held ? `, ${f.held} held back (too many to add safely)` : ''}`}`);
+      }
+    }
+    if (cleaned.length) {
+      lines.push('', `**Extra results after the race**${FIX ? '' : ' (report only)'}:`);
+      for (const r of cleaned) {
+        const c = r.cleanup;
+        if (c.error) { lines.push(`- ${r.race}: check failed: ${c.error}`); continue; }
+        const kinds = Object.entries(c.byKind).map(([k, n]) => `${n} ${k}`).join(', ');
+        const parts = [];
+        if (c.planned) parts.push(FIX ? `${c.deleted} deleted (${kinds})` : `${c.planned} to delete (${kinds})`);
+        if (c.held) parts.push(`${c.held} held back (too many to delete safely)`);
+        if (c.unlisted.length) parts.push(`${c.unlisted.length} no longer listed by the site and not marked disqualified (kept), e.g. ${c.unlisted.slice(0, 3).map((u) => u.full_name).join('; ')}`);
+        lines.push(`- ${r.race}: ${parts.join('; ')}`);
+      }
+      if (FIX) lines.push('', 'Deleted rows are kept whole in report.json (workflow artifact) under races[].cleanup.deletedRows.');
+    }
     fs.writeFileSync(arg('markdown'), lines.join('\n') + '\n');
   }
-  console.log(`\n${report.length} races checked, ${bad.length} with missing results.`);
-  process.exitCode = bad.length ? 2 : 0;
+  console.log(`\n${report.length} races checked, ${bad.length} with missing results, ${tooMany.length} with too many.`);
+  process.exitCode = bad.length || tooMany.length ? 2 : 0;
 }
 
 main().catch((err) => {

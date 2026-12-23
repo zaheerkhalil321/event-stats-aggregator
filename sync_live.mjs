@@ -36,6 +36,7 @@ import { cleanDisqualReason } from './scripts/lib/athlete_update_sql.mjs';
 import { upsertRaceCodes } from './scripts/lib/race_codes.mjs';
 import { refreshRaceDivisionCounts } from './scripts/lib/race_division_counts.mjs';
 import { dsqCandidates, parseDsqDetail } from './scripts/lib/live_dsq.mjs';
+import { collapseRepeatedMembers } from './scripts/lib/extra_results.mjs';
 
 dotenv.config();
 
@@ -275,7 +276,8 @@ async function scrapeWaveDirect(page, seasonSlug, raceId, waveText, waveVal, sex
 
       if (listed === 0) { athletes.complete = true; break; }
 
-      athletes.push(...pageAthletes.map((a) => ({ ...a, total_time: normalizeFinishTime(a.total_time) })));
+      // One spelling per team: mika's lists write "A, B" or "A, A, B, B", which stored two rows for one team.
+      athletes.push(...pageAthletes.map((a) => ({ ...a, full_name: collapseRepeatedMembers(a.full_name, a.division), total_time: normalizeFinishTime(a.total_time) })));
       if (pageAthletes.length < listed) {
         console.log(`\n      ⚠️ [${divisionLabel}] page ${p}: ${listed - pageAthletes.length} result(s) without a name skipped`);
       }
@@ -514,7 +516,9 @@ async function upsertLiveAthletes(athletes) {
           }
         }
       } catch (err) {
-        // Non-blocking alignment probe
+        // Not fatal (the insert below still runs), but a failed rename can leave one result in two
+        // rows, so it is logged; verify_race_counts.mjs removes such duplicates after the race.
+        console.log(`\n      ⚠️ Could not align stored rows by mika id: ${err.message.slice(0, 120)}`);
       }
     }
 

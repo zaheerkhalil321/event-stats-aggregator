@@ -137,7 +137,9 @@ export const baseIdp = (idp) => String(idp ?? '').split('_')[0];
  */
 export function isTestResult(name) {
   const n = String(name ?? '').trim();
-  return /^Ament-/i.test(n) || /^test\s*,?\s*test$/i.test(n);
+  return /^Ament-/i.test(n) || /^test\s*,?\s*test$/i.test(n)
+    // mika's placeholder rows during a live race (Vancouver 2026: "TESTN 再见, TESTV 你好").
+    || (/\bTESTN\b/.test(n) && /\bTESTV\b/.test(n));
 }
 
 // One entry per athlete, preferring the day-wave entry (exact wave code) over the overall one.

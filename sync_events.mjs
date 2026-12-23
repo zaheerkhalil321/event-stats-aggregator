@@ -30,6 +30,7 @@ import { syncOfficialCalendar } from './sync_calendar.mjs';
 import { clockTime } from './scripts/lib/clock_time.mjs';
 import { upsertRaceCodes } from './scripts/lib/race_codes.mjs';
 import { refreshRaceDivisionCounts } from './scripts/lib/race_division_counts.mjs';
+import { prepareListResults } from './scripts/lib/extra_results.mjs';
 
 dotenv.config();
 
@@ -935,6 +936,19 @@ async function batchUpsert(athletes) {
     return true;
   }
 
+  // Results the live sync already stored under their mika id are left alone: a name spelled another
+  // way here would otherwise become a second row (scripts/lib/extra_results.mjs).
+  const storedIdps = new Set();
+  const raceIds = [...new Set(athletes.map((a) => a.race_id))];
+  for (const raceId of raceIds) {
+    const rows = await runQuery(`SELECT mika_idp FROM hyrox_athlete_results WHERE race_id = ${esc(raceId)} AND mika_idp IS NOT NULL`);
+    for (const r of rows || []) storedIdps.add(String(r.mika_idp));
+  }
+  const before = athletes.length;
+  athletes = prepareListResults(athletes, storedIdps);
+  if (athletes.length < before) console.log(`   ↩️ ${before - athletes.length} result(s) already stored under their mika id; left as they are.`);
+  if (!athletes.length) return true;
+
   // Deduplicate by conflict key (race_id, full_name, division) to prevent Postgres ERROR 21000
   const uniqueMap = new Map();
   for (const a of athletes) {
@@ -957,7 +971,7 @@ async function batchUpsert(athletes) {
       ${esc(a.run_5)},  ${esc(a.run_6)},  ${esc(a.run_7)},  ${esc(a.run_8)},
       ${esc(a.skierg)}, ${esc(a.sled_push)}, ${esc(a.sled_pull)}, ${esc(a.burpee_jumps)},
       ${esc(a.rowing)}, ${esc(a.farmers_carry)}, ${esc(a.sandbag_lunges)}, ${esc(a.wall_balls)},
-      ${esc(a.roxzone)}
+      ${esc(a.roxzone)}, ${esc(a.mika_idp)}
     )`).join(',\n');
 
     const sql = `
@@ -967,9 +981,10 @@ async function batchUpsert(athletes) {
         total_time, overall_rank, division_rank, age_group_rank,
         run_1, run_2, run_3, run_4, run_5, run_6, run_7, run_8,
         skierg, sled_push, sled_pull, burpee_jumps,
-        rowing, farmers_carry, sandbag_lunges, wall_balls, roxzone
+        rowing, farmers_carry, sandbag_lunges, wall_balls, roxzone, mika_idp
       ) VALUES ${rows}
       ON CONFLICT (race_id, full_name, division) DO UPDATE SET
+        mika_idp         = COALESCE(hyrox_athlete_results.mika_idp, EXCLUDED.mika_idp),
         total_time       = EXCLUDED.total_time,
         overall_rank     = EXCLUDED.overall_rank,
         division_rank    = EXCLUDED.division_rank,
