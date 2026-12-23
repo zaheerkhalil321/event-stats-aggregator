@@ -1,9 +1,11 @@
 name: 🔎 Verify race counts
 
 # Every night: compare the races of the last 21 days with results.hyrox.com, division by division
-# (scripts/verify_race_counts.mjs). Races that miss results are re-synced right away; if a race still
-# misses results afterwards, an issue labelled "data-check" is opened (or updated). When everything
-# matches again, that issue is closed.
+# (scripts/verify_race_counts.mjs). Races that miss results are re-synced right away. After a race has
+# ended, extra rows (test entries, one result stored twice, another race's results) are deleted; the
+# deleted rows are kept whole in the report artifact. If a race still misses results, or holds more
+# than the site, an issue labelled "data-check" is opened (or updated). When everything matches
+# again, that issue is closed.
 on:
   # Started on time by an Upstash QStash schedule (41 4 * * * UTC, zaheer321 account, US region) that calls the
   # workflow_dispatch API: GitHub's own cron started these runs 9-11 hours late, in the busy daytime.
@@ -18,7 +20,7 @@ on:
         required: false
         default: ''
       fix:
-        description: 'Re-sync races that miss results'
+        description: 'Re-sync races that miss results and delete extra rows after a race'
         required: false
         default: 'true'
         type: choice
@@ -63,7 +65,7 @@ jobs:
           set -e
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
           cat report.md >> "$GITHUB_STEP_SUMMARY" || true
-          # 0 = all match, 2 = some races still miss results; anything else is a failure of the check.
+          # 0 = all match, 2 = some races still differ (missing or too many); anything else is a failure of the check.
           if [ "$code" != "0" ] && [ "$code" != "2" ]; then exit "$code"; fi
 
       - name: Refresh race_division_counts (nightly drift repair)
@@ -84,7 +86,7 @@ jobs:
           if [ -n "$num" ]; then
             gh issue comment "$num" --body-file report.md
           else
-            gh issue create --title "Race results missing compared with results.hyrox.com" --label data-check --body-file report.md
+            gh issue create --title "Race results differ from results.hyrox.com" --label data-check --body-file report.md
           fi
 
       - name: Close the data-check issue when everything matches
@@ -104,3 +106,4 @@ jobs:
             report.json
             report.md
           if-no-files-found: ignore
+          retention-days: 90
