@@ -11,6 +11,15 @@
  *   node scripts/verify_race_counts.mjs --json report.json --markdown report.md
  *   node scripts/verify_race_counts.mjs --season season-7 --season-label 24/25 --from 2024-06-01   # an older season (report only)
  *
+ * Saved site counts (table verify_site_counts, scripts/lib/site_counts.mjs), for past seasons whose
+ * results no longer change:
+ *   --save-site-counts          keep the site counts of every race checked
+ *   --refresh-saved             read from the site only races never saved or saved more than
+ *                               --max-age-days ago (default 90), at most --limit races; saves them.
+ *                               --pending-file F writes how many still wait for a later run.
+ *   --from-saved                no site requests: compare the database with the saved counts
+ *   --create-table              create verify_site_counts and stop
+ *
  * A race counts as "missing" when the site has more results than the database by more than
  * --threshold (default: 5 results or 0.5%, whichever is larger). Combined "Overall" and "ALL" waves
  * are skipped (they repeat other waves); waves mika lists under "sonstige" are added to their race.
@@ -31,6 +40,7 @@ import { refreshRaceDivisionCounts } from './lib/race_division_counts.mjs';
 import { raceOwners, waveItems } from './lib/overall_owners.mjs';
 import { planExtraCleanup } from './lib/extra_results.mjs';
 import { planOverallFill } from './lib/overall_fill.mjs';
+import { SITE_COUNTS_DDL, parseSaved, planRefresh, savedRow, siteCountsTableExists } from './lib/site_counts.mjs';
 
 dotenv.config();
 
@@ -56,6 +66,11 @@ const CURRENT_SEASON = 'season-9';
 const FIX = flag('fix') && SEASON === CURRENT_SEASON;
 if (flag('fix') && !FIX) console.log(`--fix is only for ${CURRENT_SEASON}; ${SEASON} is checked and reported only.`);
 const MIN_GAP = Number(arg('threshold', '5'));
+const REFRESH = flag('refresh-saved');
+const FROM_SAVED = flag('from-saved');
+const SAVE = flag('save-site-counts') || REFRESH;
+const LIMIT = Number(arg('limit', 'Infinity'));
+const MAX_AGE_DAYS = Number(arg('max-age-days', '90'));
 const BASE = `https://results.hyrox.com/${SEASON}/`;
 
 // Reconnects when the connection drops while a re-sync runs (it can take 40+ minutes).
@@ -416,7 +431,67 @@ async function fillFromOverall(group, sonstige, raceId, overallRows, owners) {
   return out;
 }
 
+/** Saved site counts of this season (no site requests), compared with the database. */
+async function checkFromSaved() {
+  const r = await db.execute({ sql: 'SELECT * FROM verify_site_counts WHERE season = ? ORDER BY race_id', args: [SEASON] });
+  const saved = r.rows.map(parseSaved).filter((s) => !RACE || (s.label ?? s.raceId).toLowerCase().includes(RACE.toLowerCase()));
+  const dates = new Map((await db.execute('SELECT id, date, status FROM hyrox_races')).rows.map((x) => [String(x.id), x]));
+  const report = [];
+  for (const s of saved) {
+    const race = dates.get(s.raceId);
+    if (!race) {
+      console.log(`⚠️  ${s.raceId}: saved counts, but the race is no longer in hyrox_races`);
+      continue;
+    }
+    if (String(race.date) < FROM || String(race.date) > TO) continue;
+    const dbc = await dbCounts(s.raceId);
+    const result = compare(s.site, dbc);
+    const overallRows = compareOverall(s.overall, dbc);
+    const om = overallRows.reduce((a, x) => a + Math.max(0, -x.diff), 0);
+    if (om > result.limit) result.missingOverLimit = true;
+    result.overallMissing = om;
+    const overallExtra = overallRows.reduce((a, x) => a + Math.max(0, x.diff), 0);
+    result.extraOverLimit = result.extra > result.limit && (overallRows.length === 0 || overallExtra > result.limit);
+    result.overallExtra = overallExtra;
+    report.push({ race: s.raceId, label: s.label, date: String(race.date), status: String(race.status), fixed: false, movedIn: 0, siteSavedAt: s.fetchedAt, ...result, overall: overallRows, cleanup: null, overallFill: null });
+    logRace(s.raceId, result, overallRows, 0);
+  }
+  return report;
+}
+
+function logRace(raceId, result, overallRows, moved) {
+  const mark = result.missingOverLimit ? '❌' : result.extraOverLimit ? '⚠️ ' : '✅';
+  console.log(`${mark} ${String(raceId).padEnd(30)} site ${String(result.siteTotal).padStart(6)}  db ${String(result.dbTotal).padStart(6)}  missing ${String(result.missing).padStart(5)}  extra ${String(result.extra).padStart(5)}  | overall lists: missing ${result.overallMissing}${moved ? `  | ${moved} filed by mika under another race` : ''}`);
+  for (const r of overallRows.filter((x) => x.diff < 0)) {
+    console.log(`     overall ${(r.family + ' ' + r.sex).padEnd(26)} site ${String(r.site).padStart(6)}  db ${String(r.db).padStart(6)}  ${r.diff}`);
+  }
+  for (const r of result.rows.filter((x) => Math.abs(x.diff) > 0)) {
+    console.log(`     ${r.division.padEnd(32)} site ${String(r.site).padStart(6)}  db ${String(r.db).padStart(6)}  ${r.diff > 0 ? '+' : ''}${r.diff}`);
+  }
+}
+
 async function main() {
+  if (flag('create-table')) {
+    await db.execute(SITE_COUNTS_DDL);
+    console.log('verify_site_counts is ready.');
+    return;
+  }
+  const saveOk = (SAVE || FROM_SAVED) && (await siteCountsTableExists(db));
+  if ((SAVE || FROM_SAVED) && !saveOk) {
+    console.log('⚠️ Table verify_site_counts is missing (run with --create-table once): site counts are not saved.');
+    if (FROM_SAVED || REFRESH) {
+      process.exitCode = 1;
+      return;
+    }
+  }
+  let report;
+  let misfiled = { moves: 0, moved: 0, merged: 0, kept: 0, byPair: {}, held: [], unresolved: [] };
+  if (FROM_SAVED) report = await checkFromSaved();
+  else ({ report, misfiled } = await checkSite(saveOk));
+  writeReports(report, misfiled);
+}
+
+async function checkSite(saveOk) {
   const races = (await db.execute('SELECT id, name, city, date, end_date, season, status FROM hyrox_races')).rows;
   const groups = parseSeasonGroups((await mika.get(`${BASE}?pid=list`)).text);
   const sonstige = groups.find((g) => /sonstige/i.test(g.label));
@@ -430,6 +505,17 @@ async function main() {
     const candidates = races.filter((r) => String(r.date) >= FROM && String(r.date) <= TO && String(r.date) <= today);
     const race = candidates.find((r) => resolveCalendarRace(group.label, candidates, String(r.date), SEASON_LABEL)?.id === r.id);
     if (race) checks.push({ group, race });
+  }
+
+  // 1b. --refresh-saved: only races whose saved counts are missing or old, oldest first.
+  if (REFRESH) {
+    const saved = await db.execute({ sql: 'SELECT race_id, fetched_at FROM verify_site_counts WHERE season = ?', args: [SEASON] });
+    const fetchedAt = new Map(saved.rows.map((x) => [String(x.race_id), String(x.fetched_at)]));
+    const { take, pending } = planRefresh(checks.map((c) => String(c.race.id)), fetchedAt, { maxAgeDays: MAX_AGE_DAYS, limit: LIMIT });
+    const keep = new Set(take);
+    checks.splice(0, checks.length, ...checks.filter((c) => keep.has(String(c.race.id))));
+    console.log(`Saved site counts: ${fetchedAt.size} race(s) of ${SEASON}; reading ${take.length} from the site now, ${pending} left for a later run.`);
+    if (arg('pending-file')) fs.writeFileSync(arg('pending-file'), String(pending));
   }
 
   // 2. Which race each result belongs to, from the Overall lists of every race in the date range
@@ -476,8 +562,11 @@ async function main() {
 
   // 4. Compare with the database, re-sync what is missing.
   for (const { group, race, site } of checks) {
-    let result = compare(site, await dbCounts(String(race.id)));
     const overall = await overallCounts(group, sonstige);
+    if (saveOk) {
+      await db.execute(savedRow({ raceId: String(race.id), season: SEASON, label: group.label, site, overall, fetchedAt: new Date().toISOString() }));
+    }
+    let result = compare(site, await dbCounts(String(race.id)));
     let overallRows = compareOverall(overall, await dbCounts(String(race.id)));
     const overallMissing = () => overallRows.reduce((a, r) => a + Math.max(0, -r.diff), 0);
     // Missing by either check counts as missing.
@@ -523,23 +612,21 @@ async function main() {
     }
     const moved = Object.values(transfers[String(race.id)] ?? {}).reduce((a, n) => a + n, 0);
     report.push({ race: String(race.id), label: group.label, date: String(race.date), status: String(race.status), fixed, movedIn: moved, ...result, overall: overallRows, cleanup, overallFill });
-    const mark = result.missingOverLimit ? '❌' : result.extraOverLimit ? '⚠️ ' : '✅';
-    console.log(`${mark} ${String(race.id).padEnd(30)} site ${String(result.siteTotal).padStart(6)}  db ${String(result.dbTotal).padStart(6)}  missing ${String(result.missing).padStart(5)}  extra ${String(result.extra).padStart(5)}  | overall lists: missing ${result.overallMissing}${moved ? `  | ${moved} filed by mika under another race` : ''}`);
-    for (const r of overallRows.filter((x) => x.diff < 0)) {
-      console.log(`     overall ${(r.family + ' ' + r.sex).padEnd(26)} site ${String(r.site).padStart(6)}  db ${String(r.db).padStart(6)}  ${r.diff}`);
-    }
-    for (const r of result.rows.filter((x) => Math.abs(x.diff) > 0)) {
-      console.log(`     ${r.division.padEnd(32)} site ${String(r.site).padStart(6)}  db ${String(r.db).padStart(6)}  ${r.diff > 0 ? '+' : ''}${r.diff}`);
-    }
+    logRace(race.id, result, overallRows, moved);
   }
+  return { report, misfiled };
+}
 
+function writeReports(report, misfiled) {
   const bad = report.filter((r) => r.missingOverLimit);
   const tooMany = report.filter((r) => !r.missingOverLimit && r.extraOverLimit);
   const cleaned = report.filter((r) => r.cleanup && (r.cleanup.planned || r.cleanup.held || r.cleanup.unlisted?.length || r.cleanup.error));
   if (arg('json')) fs.writeFileSync(arg('json'), JSON.stringify({ checkedAt: new Date().toISOString(), from: FROM, to: TO, misfiled, races: report }, null, 2));
   if (arg('markdown')) {
     const lines = [
-      `Checked ${report.length} races of ${SEASON} (${FROM} to ${TO}) on ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC.`,
+      FROM_SAVED
+        ? `Compared ${report.length} races of ${SEASON} with their saved site counts (saved ${savedSpan(report)}) on ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC.`
+        : `Checked ${report.length} races of ${SEASON} (${FROM} to ${TO}) on ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC.`,
       '',
       bad.length || tooMany.length
         ? [bad.length ? `**${bad.length} race(s) still miss results.**` : '', tooMany.length ? `**${tooMany.length} race(s) hold more results than the site.**` : ''].filter(Boolean).join(' ')
@@ -593,6 +680,11 @@ async function main() {
   }
   console.log(`\n${report.length} races checked, ${bad.length} with missing results, ${tooMany.length} with too many.`);
   process.exitCode = bad.length || tooMany.length ? 2 : 0;
+}
+
+function savedSpan(report) {
+  const at = report.map((r) => r.siteSavedAt?.slice(0, 10)).filter(Boolean).sort();
+  return at.length ? (at[0] === at[at.length - 1] ? at[0] : `${at[0]} to ${at[at.length - 1]}`) : 'never';
 }
 
 main().catch((err) => {

@@ -59,6 +59,8 @@ jobs:
           [ -n "$IN_FROM" ] && ARGS+=(--from "$IN_FROM")
           [ -n "$IN_RACE" ] && ARGS+=(--race "$IN_RACE")
           [ "$IN_FIX" = "true" ] && ARGS+=(--fix)
+          # Keeps each race's site counts, so the weekly past-season check can compare without the site.
+          ARGS+=(--save-site-counts)
           set +e
           node scripts/verify_race_counts.mjs "${ARGS[@]}"
           code=$?

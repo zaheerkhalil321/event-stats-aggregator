@@ -73,4 +73,20 @@ describe('GitHub Actions Workflow Architecture & Integrity', () => {
     const step = doc.jobs['sync-maps'].steps.find((s) => String(s.run ?? '').includes('sync_course_maps.mjs'));
     assert.ok(step, 'sync-course-maps.yml must run scripts/sync_course_maps.mjs');
   });
+
+  it('verify-history.yml reads past seasons from saved counts within a time budget', () => {
+    const doc = parseYamlWithRuby('.github/workflows/verify-history.yml');
+    assert.strictEqual(doc.concurrency.group, 'verify-counts');
+    assert.ok(doc.jobs.verify['timeout-minutes'] <= 180);
+    const step = doc.jobs.verify.steps.find((s) => s.id === 'verify');
+    assert.match(step.run, /--refresh-saved --limit/);
+    assert.match(step.run, /--from-saved/);
+    assert.ok(Number(step.env.BUDGET_MIN) + 60 < doc.jobs.verify['timeout-minutes'], 'a season started at the end of the budget must still finish');
+  });
+
+  it('verify-counts.yml keeps the site counts of the races it checks', () => {
+    const doc = parseYamlWithRuby('.github/workflows/verify-counts.yml');
+    const step = doc.jobs.verify.steps.find((s) => s.id === 'verify');
+    assert.match(step.run, /--save-site-counts/);
+  });
 });
