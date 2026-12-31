@@ -89,4 +89,13 @@ describe('GitHub Actions Workflow Architecture & Integrity', () => {
     const step = doc.jobs.verify.steps.find((s) => s.id === 'verify');
     assert.match(step.run, /--save-site-counts/);
   });
+
+  it('verify-counts.yml checks the race list and raises the data-check issue for it', () => {
+    const doc = parseYamlWithRuby('.github/workflows/verify-counts.yml');
+    const steps = doc.jobs.verify.steps;
+    const races = steps.find((s) => s.id === 'races');
+    assert.match(races.run, /check_race_list\.mjs/);
+    const open = steps.find((s) => String(s.name).startsWith('Open or update the data-check issue'));
+    assert.match(open.if, /steps\.races\.outputs\.exit_code == '2'/);
+  });
 });
