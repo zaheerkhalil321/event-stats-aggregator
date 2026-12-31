@@ -27,6 +27,7 @@ import { createClient } from '@libsql/client';
 import * as fs from 'fs';
 import { readFileSync, existsSync } from 'fs';
 import { syncOfficialCalendar } from './sync_calendar.mjs';
+import { citySlug, pickRaceId } from './scripts/lib/race_slug.mjs';
 import { clockTime } from './scripts/lib/clock_time.mjs';
 import { upsertRaceCodes } from './scripts/lib/race_codes.mjs';
 import { refreshRaceDivisionCounts } from './scripts/lib/race_division_counts.mjs';
@@ -1327,8 +1328,8 @@ async function discoverOfficialRaces(page, seasonSlug, seasonLabel) {
     const match = rawName.match(/^(\d{4})\s+(.+)$/);
     const year = match ? match[1] : '2025';
     const cityName = match ? match[2] : rawName;
-    const cleanCity = cityName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-    let raceId = `${cleanCity}-${year}`;
+    const cleanCity = citySlug(cityName);
+    let raceId = pickRaceId(cityName, year, (id) => Boolean(MASTER_RACE_DATES[id] || savedDates[id]));
     if (cleanCity === 'washington-dc' && seasonLabel === '26/27') {
       raceId = `washington-dc-sep-${year}`;
     }
@@ -1336,6 +1337,8 @@ async function discoverOfficialRaces(page, seasonSlug, seasonLabel) {
     const OWN_IDS = {
       '25/26|2026 Stockholm': ['world-championships-stockholm-2026', 'HYROX World Championships Stockholm 2026'],
       '22/23|2023 München': ['munich-spring-2023', 'HYROX München Spring 2023'],
+      // The calendar stored the December 2026 ExCel race as london-2026; mika's label adds "Excel".
+      '26/27|2026 London Excel': ['london-2026', 'HYROX London Excel 2026'],
     };
     const own = OWN_IDS[`${seasonLabel}|${rawName}`];
     if (own) raceId = own[0];
