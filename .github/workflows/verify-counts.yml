@@ -70,6 +70,22 @@ jobs:
           # 0 = all match, 2 = some races still differ (missing or too many); anything else is a failure of the check.
           if [ "$code" != "0" ] && [ "$code" != "2" ]; then exit "$code"; fi
 
+      # Races that are not real races: second copies of a race, placeholder (12-31) dates.
+      - name: Check the race list
+        id: races
+        if: always()
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          set +e
+          node scripts/check_race_list.mjs --markdown races.md
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ -f races.md ]; then { echo; cat races.md; } >> report.md; cat races.md >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ "$code" != "0" ] && [ "$code" != "2" ]; then exit "$code"; fi
+
       - name: Refresh race_division_counts (nightly drift repair)
         if: always()
         continue-on-error: true
@@ -79,7 +95,7 @@ jobs:
         run: node scripts/rebuild_race_division_counts.mjs
 
       - name: Open or update the data-check issue
-        if: steps.verify.outputs.exit_code == '2'
+        if: always() && (steps.verify.outputs.exit_code == '2' || steps.races.outputs.exit_code == '2')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -92,7 +108,7 @@ jobs:
           fi
 
       - name: Close the data-check issue when everything matches
-        if: steps.verify.outputs.exit_code == '0'
+        if: steps.verify.outputs.exit_code == '0' && steps.races.outputs.exit_code == '0'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

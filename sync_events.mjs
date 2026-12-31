@@ -1272,7 +1272,22 @@ const DUPLICATE_RACE_IDS = new Set([
   'rotterdam-2025', // results are under rotterdam-spring-2025
   'apac-championship-brisbane-2026', // results are under brisbane-2026
   'beijing-i-2026', // results are under beijing-2026
+  'paris-1-2025', // mika season-7 "2025 Paris 1" is paris-spring-2025 (scripts/dedupe_races.mjs)
 ]);
+
+// Race ids stored in hyrox_races (any date). A dropdown label that maps to none of these and has no
+// known date is not registered: it would get a YYYY-12-31 placeholder date and, if it is another
+// name for a stored race, a second copy of that race's results (london-excel-2026, d-sseldorf-2026,
+// 28 Dec 2026). Such labels are listed in the run summary for a person to map (OWN_IDS) or date
+// (MASTER_RACE_DATES).
+let storedRaceIds = null;
+async function loadStoredRaceIds() {
+  if (storedRaceIds) return storedRaceIds;
+  const rows = await runQuery('SELECT id FROM hyrox_races');
+  storedRaceIds = new Set((rows || []).map((r) => String(r.id)));
+  return storedRaceIds;
+}
+const unknownRaceLabels = [];
 
 const isPlaceholderDate = (d) => !d || String(d).slice(5, 10) === '12-31';
 let knownRaceDates = null;
@@ -1323,6 +1338,11 @@ async function discoverOfficialRaces(page, seasonSlug, seasonLabel) {
 
   const today = new Date().toISOString().slice(0, 10);
   const savedDates = await loadKnownRaceDates();
+  // When the stored ids cannot be read, register nothing new (never guess).
+  const stored = await loadStoredRaceIds().catch((e) => {
+    console.warn('   ⚠️ Could not read stored race ids; new races are not registered this run:', e.message.slice(0, 100));
+    return null;
+  });
 
   return raceOptions.map((rawName) => {
     const match = rawName.match(/^(\d{4})\s+(.+)$/);
@@ -1352,6 +1372,13 @@ async function discoverOfficialRaces(page, seasonSlug, seasonLabel) {
       ? `HYROX Washington DC September ${year}`
       : `HYROX ${cityName} ${year}`;
 
+    // Unknown race with no real date: do not create it (see storedRaceIds).
+    if (!MASTER_RACE_DATES[raceId] && !savedDates[raceId] && !(stored && stored.has(raceId))) {
+      unknownRaceLabels.push({ season: seasonLabel, label: rawName, id: raceId });
+      console.warn(`   ⚠️ "${rawName}" (${seasonLabel}) -> ${raceId}: no stored race and no known date; not registered.`);
+      return null;
+    }
+
     return {
       id: raceId,
       name: raceName,
@@ -1364,7 +1391,7 @@ async function discoverOfficialRaces(page, seasonSlug, seasonLabel) {
       season: seasonLabel,
       status: status,
     };
-  }).filter((race) => !DUPLICATE_RACE_IDS.has(race.id));
+  }).filter((race) => race && !DUPLICATE_RACE_IDS.has(race.id));
 }
 
 async function upsertRaceHeader(race) {
@@ -1720,6 +1747,17 @@ async function main() {
   if (IS_TEST) console.log('  ðŸ§ª DRY-RUN â€” nothing written to DB.');
   console.log('='.repeat(68));
   racesSummary.forEach((r) => console.log(`   â€¢ ${r.name}: ${r.athletes} athletes`));
+  if (unknownRaceLabels.length) {
+    const lines = [
+      `### Races on results.hyrox.com that were not registered (${unknownRaceLabels.length})`,
+      'No stored race and no known date. Map the label to its race (OWN_IDS in sync_events.mjs) or add its dates (MASTER_RACE_DATES).',
+      '',
+      ...unknownRaceLabels.map((u) => `- ${u.season} "${u.label}" -> ${u.id}`),
+      '',
+    ];
+    console.log('\n' + lines.join('\n'));
+    if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+  }
 }
 
 main().catch((err) => {
