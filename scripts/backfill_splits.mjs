@@ -426,7 +426,9 @@ function seasonFilter(season) {
   return ` AND (r.season = ${esc(season)} OR r.date LIKE ${esc(`${season}%`)} OR a.race_id LIKE ${esc(`%${season}%`)})`;
 }
 
-// Pending = has a mika_idp, and either no splits yet or never got station ranks / replay data.
+// Pending = has a mika_idp, and either no splits yet, no station ranks, or no replay data yet. Results
+// that live sync wrote already have splits and station ranks, so without the replay check their detail
+// page (replay, age group, team members) was never read. A page without a replay stores '{}'.
 async function fetchPending(season, lastMaxId, hasMikaEvent, hasDiscoveryLog) {
   let query = `
     SELECT
@@ -437,7 +439,7 @@ async function fetchPending(season, lastMaxId, hasMikaEvent, hasDiscoveryLog) {
     ${hasDiscoveryLog ? 'LEFT JOIN mika_discovery_log d ON d.race_id = a.race_id' : ''}
     WHERE a.id > ${lastMaxId}
       AND a.mika_idp IS NOT NULL AND a.mika_idp != ''
-      AND (a.run_1 IS NULL OR a.run_1 = '' OR a.station_ranks IS NULL)
+      AND (a.run_1 IS NULL OR a.run_1 = '' OR a.station_ranks IS NULL OR a.cumulative_times IS NULL)
   `;
   if (TARGET_RACE) query += ` AND a.race_id = ${esc(TARGET_RACE)}`;
   if (TARGET_DIV) query += ` AND a.division = ${esc(TARGET_DIV)}`;
@@ -522,6 +524,10 @@ async function enrichAthlete(a) {
 async function writeUpdates(items) {
   if (IS_TEST) {
     if (items.length) console.log(`   [dry run] would write ${items.length} rows, e.g. ${JSON.stringify(items[0]).slice(0, 300)}`);
+    for (const u of items.slice(0, 5)) {
+      const replay = u.cumulative_times ? Object.keys(JSON.parse(u.cumulative_times)).length : 0;
+      console.log(`   [dry run] ${u.id}: age_group=${u.age_group ?? '—'} | team_members=${u.team_members ? JSON.parse(u.team_members).length : 0} | replay points=${replay}`);
+    }
     return;
   }
   const statements = items.map((u) => ({ sql: updateSql(u) }));

@@ -53,6 +53,7 @@ export function updateSql(u) {
         team_members = COALESCE(${esc(u.team_members)}, team_members),
         station_ranks = COALESCE(station_ranks, '{}'),
         cumulative_times = COALESCE(cumulative_times, '{}'),
+        cumulative_times = COALESCE(cumulative_times, '{}'),
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ${id};
     `;
@@ -60,7 +61,7 @@ export function updateSql(u) {
   return `
     UPDATE hyrox_athlete_results
     SET
-      ${SPLIT_AND_INFO_COLUMNS.map((c) => `${c} = COALESCE(${esc(u[c])}, ${c})`).join(',\n      ')},
+      ${SPLIT_AND_INFO_COLUMNS.map((c) => `${c} = COALESCE(${esc(u[c])}, ${c}${c === 'cumulative_times' ? ", '{}'" : ''})`).join(',\n      ')},
       penalty_time = ${esc(u.penalty_time)},
       bonus_time = ${esc(u.bonus_time)},
       disqual_reason = ${esc(cleanDisqualReason(u.disqual_reason))},
