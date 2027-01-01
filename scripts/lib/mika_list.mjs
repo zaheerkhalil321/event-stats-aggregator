@@ -115,10 +115,13 @@ export function teamMatchName(s) {
 }
 const matchName = (name, family) => (TEAM_FAMILIES.has(family) ? teamMatchName(name) : normName(name));
 
-const WAVE_FAMILIES = { H: 'single', HPRO: 'pro', HD: 'doubles', HDP: 'pro_doubles', HMR: 'relay', HA: 'adaptive' };
+// World Championships number their waves per day (H1_, H2_, HP1_, HDP1_ …) and have Elite 15 waves
+// (HE_, HDE_): the trailing number is dropped, HP is Pro.
+const WAVE_FAMILIES = { H: 'single', HPRO: 'pro', HP: 'pro', HD: 'doubles', HDP: 'pro_doubles', HMR: 'relay', HA: 'adaptive', HE: 'elite', HDE: 'doubles' };
 
 export function waveFamily(waveVal) {
-  return WAVE_FAMILIES[String(waveVal ?? '').split('_')[0].toUpperCase()] ?? null;
+  const prefix = String(waveVal ?? '').split('_')[0].toUpperCase();
+  return WAVE_FAMILIES[prefix] ?? WAVE_FAMILIES[prefix.replace(/\d+$/, '')] ?? null;
 }
 
 export function divisionFamily(division) {
@@ -251,6 +254,13 @@ export function matchItemsToRows(items, rows, existingIdps = new Set(), { teamNa
 
   pass('family+name+time', (x) => (x._time !== null && x._name ? `${x._family}|${x._name}|${x._time}` : null));
   pass('name+time', (x) => (x._time !== null && x._name ? `${x._name}|${x._time}` : null));
+  // Single names stored "First Last" by old imports, listed "Last, First" (Worlds 2025: "Heidi
+  // Vesterinen" / "Vesterinen, Heidi"): the same name words and the same finish time.
+  pass('single name words+time', (x) => {
+    if (x._time === null || TEAM_FAMILIES.has(x._family) || !x._name) return null;
+    const words = String(x._name).split(/[ ,]+/).filter(Boolean).sort();
+    return words.length >= 2 ? `${x._family}|${words.join(' ')}|${x._time}` : null;
+  });
 
   // 3. finish time + one shared name word, only when the time identifies a single candidate on both sides
   const byTime = (list) => {

@@ -223,7 +223,12 @@ async function chooseGroup(race, rows) {
   if (found.error) return found;
   const { best, error } = await bestCandidate(found.candidates, rows);
   if (error) return { error };
-  return best ? { pick: best, via: `content, ${best.hits} probe hits over ${found.candidates.length} candidates` } : { pick: null };
+  if (best) return { pick: best, via: `content, ${best.hits} probe hits over ${found.candidates.length} candidates` };
+  // The race's own named group with no better candidate: the athletes without an id can all sit past
+  // page 1 (Chicago 2025: pages 8-10 of each day; page 1 holds the top teams, all with an id). Matching
+  // still needs name + time, and an id stored anywhere is never given again (writeMatches).
+  if (lookup.pick) return { pick: lookup.pick, via: 'name (no probe hits)' };
+  return { pick: null };
 }
 
 async function logRace(raceId, fields) {
