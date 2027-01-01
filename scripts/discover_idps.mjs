@@ -145,18 +145,26 @@ async function findGroup(race) {
   return { pick: pickRaceGroup(seasonGroups, race, preferred) };
 }
 
-// How many of the race's athletes appear on page 1 of the group's list for its biggest division.
-async function probeGroup({ slug, group }, rows) {
+// How many of the race's athletes appear on page 1 of the group's lists for its biggest division.
+// Several waves are tried (up to PROBE_WAVES): the athletes still without an id are often all on other
+// days than the first wave's (Paris 2025: none on Wednesday, hundreds on Thursday to Saturday).
+const PROBE_WAVES = 5;
+async function probeGroup({ slug, group }, rows, { teamNames = false } = {}) {
   const counts = rows.reduce((acc, r) => acc.set(divisionFamily(r.division), (acc.get(divisionFamily(r.division)) || 0) + 1), new Map());
   const families = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([f]) => f);
   for (const family of families) {
     const waves = group.options.filter((o) => waveFamily(o.val) === family);
-    const wave = waves.find((o) => /_OVERALL$/i.test(o.val)) || waves.find((o) => !isOverallWave(o.val)) || waves[0];
-    if (!wave) continue;
-    const res = await mika.get(`${BASE}/${slug}/?event=${wave.val}&pid=list&num_results=100&page=1`);
-    if (res.status !== 200) return null;
-    const items = parseListPage(res.text).items.map((it) => ({ ...it, event: it.event || wave.val }));
-    return matchItemsToRows(items, rows).length;
+    const ordered = [...waves.filter((o) => /_OVERALL$/i.test(o.val)), ...waves.filter((o) => !isOverallWave(o.val)), ...waves.filter((o) => isOverallWave(o.val) && !/_OVERALL$/i.test(o.val))];
+    if (!ordered.length) continue;
+    let hits = 0;
+    for (const wave of ordered.slice(0, PROBE_WAVES)) {
+      const res = await mika.get(`${BASE}/${slug}/?event=${wave.val}&pid=list&num_results=100&page=1`);
+      if (res.status !== 200) return null;
+      const items = parseListPage(res.text).items.map((it) => ({ ...it, event: it.event || wave.val }));
+      hits += matchItemsToRows(items, rows, new Set(), { teamNames }).length;
+      if (hits >= PROBE_MIN_HITS) break;
+    }
+    return hits;
   }
   return 0;
 }
@@ -205,7 +213,9 @@ async function chooseGroup(race, rows) {
   const lookup = await findGroup(race);
   if (lookup.error) return lookup;
   if (lookup.pick) {
-    const hits = await probeGroup(lookup.pick, rows);
+    // The race's own named group: teams also count by their members when the imported time is wrong
+    // (old imports gave many doubles one time per heat), the rule scanGroup uses for this group too.
+    const hits = await probeGroup(lookup.pick, rows, { teamNames: true });
     if (hits === null) return { error: 'probe request failed' };
     if (hits >= PROBE_MIN_HITS) return { pick: lookup.pick, via: `name, ${hits} probe hits` };
   }

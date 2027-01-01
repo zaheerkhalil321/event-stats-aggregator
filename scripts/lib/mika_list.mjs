@@ -104,6 +104,17 @@ export function timeToSeconds(t) {
 
 const TEAM_FAMILIES = new Set(['doubles', 'pro_doubles', 'relay']);
 
+/**
+ * A team name in one form for matching: each member once, in a fixed order. Lists write teams as
+ * "A, A, B, B" (older day lists, Overall lists) or "A, B", in any member order; stored rows too. Old
+ * Sept 2026 imports stored "A, B" while mika lists "A, A, B, B", so none of those teams matched and
+ * ~50k results never got their mika id (Paris 2025: 2,096).
+ */
+export function teamMatchName(s) {
+  return [...new Set(normName(s).split(',').map((p) => p.trim()).filter(Boolean))].sort().join(',');
+}
+const matchName = (name, family) => (TEAM_FAMILIES.has(family) ? teamMatchName(name) : normName(name));
+
 const WAVE_FAMILIES = { H: 'single', HPRO: 'pro', HD: 'doubles', HDP: 'pro_doubles', HMR: 'relay', HA: 'adaptive' };
 
 export function waveFamily(waveVal) {
@@ -203,8 +214,8 @@ export function matchItemsToRows(items, rows, existingIdps = new Set(), { teamNa
   const taken = new Set([...existingIdps].map(baseIdp));
   const freeItems = dedupeItems(items)
     .filter((it) => !taken.has(baseIdp(it.idp)))
-    .map((it) => ({ ...it, _name: normName(it.name), _time: timeToSeconds(it.time), _family: waveFamily(it.event) }));
-  const freeRows = rows.map((r) => ({ ...r, _name: normName(r.full_name), _time: timeToSeconds(r.total_time), _family: divisionFamily(r.division) }));
+    .map((it) => { const _family = waveFamily(it.event); return { ...it, _name: matchName(it.name, _family), _time: timeToSeconds(it.time), _family }; });
+  const freeRows = rows.map((r) => { const _family = divisionFamily(r.division); return { ...r, _name: matchName(r.full_name, _family), _time: timeToSeconds(r.total_time), _family }; });
   const usedItems = new Set();
   const usedRows = new Set();
   const usedIdps = new Set();
