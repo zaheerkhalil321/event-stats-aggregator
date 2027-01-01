@@ -13,6 +13,8 @@
 
 import { createClient } from '@libsql/client';
 import fs from 'fs';
+import { alignToStoredTeams, loadRaceRows } from './lib/team_identity.mjs';
+import { idpFromDetailUrl } from './lib/extra_results.mjs';
 
 let envFile = '';
 if (fs.existsSync('.env')) envFile = fs.readFileSync('.env', 'utf8');
@@ -201,6 +203,7 @@ async function scrapeWave(raceId, seasonSlug, eventVal, waveLabel, sex) {
       list.push({
         race_id: raceId,
         full_name: cleanFullName,
+        mika_idp: idpFromDetailUrl(linkMatch[1].replace(/&amp;/g, '&')),
         bib_number: bibMatch ? bibMatch[1].trim() : null,
         nationality: nationMatch ? nationMatch[1].trim().slice(0, 3).toUpperCase() : 'XX',
         gender: sex || 'M',
@@ -252,8 +255,13 @@ async function scrapeRace(raceMeta, options, seasonSlug) {
     if (opt.text.toLowerCase().includes('overall')) continue;
 
     for (const sex of ['M', 'W', 'X']) {
-      const rows = await scrapeWave(raceMeta.id, seasonSlug, opt.val, opt.text, sex);
+      let rows = await scrapeWave(raceMeta.id, seasonSlug, opt.val, opt.text, sex);
       if (rows.length === 0) continue;
+      // A result is its mika id: one already stored (under any name) is left as it is. Teams stored
+      // without an id yet keep their row under its stored name (lib/team_identity.mjs).
+      const storedIdps = new Set((await client.execute({ sql: `SELECT mika_idp FROM hyrox_athlete_results WHERE race_id = ? AND mika_idp IS NOT NULL AND mika_idp != ''`, args: [raceMeta.id] })).rows.map((r) => String(r.mika_idp)));
+      rows = rows.filter((a) => !a.mika_idp || !storedIdps.has(a.mika_idp));
+      alignToStoredTeams(rows, await loadRaceRows(async (sql, args) => (await client.execute({ sql, args })).rows, raceMeta.id));
 
       const batchSize = 100;
       for (let i = 0; i < rows.length; i += batchSize) {
@@ -261,16 +269,17 @@ async function scrapeRace(raceMeta, options, seasonSlug) {
         const values = batch.map(a => `(
           ${esc(a.race_id)}, ${esc(a.full_name)}, ${esc(a.bib_number)}, ${esc(a.nationality)},
           ${esc(a.gender)}, ${esc(a.age_group)}, ${esc(a.division)}, ${esc(a.total_time)},
-          ${esc(a.overall_rank)}, datetime('now')
+          ${esc(a.overall_rank)}, ${esc(a.mika_idp)}, datetime('now')
         )`).join(',\n');
 
         await client.execute(`
           INSERT INTO hyrox_athlete_results (
-            race_id, full_name, bib_number, nationality, gender, age_group, division, total_time, overall_rank, created_at
+            race_id, full_name, bib_number, nationality, gender, age_group, division, total_time, overall_rank, mika_idp, created_at
           ) VALUES ${values}
           ON CONFLICT (race_id, full_name, division) DO UPDATE SET
             total_time = excluded.total_time,
             overall_rank = excluded.overall_rank,
+            mika_idp = COALESCE(hyrox_athlete_results.mika_idp, excluded.mika_idp),
             bib_number = COALESCE(excluded.bib_number, hyrox_athlete_results.bib_number),
             nationality = CASE WHEN excluded.nationality != 'XX' THEN excluded.nationality ELSE hyrox_athlete_results.nationality END
         `);

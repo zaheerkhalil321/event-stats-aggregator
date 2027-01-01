@@ -33,6 +33,7 @@ import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createClient } from '@libsql/client';
 import { reconnectingClient } from './lib/db_retry.mjs';
+import { alignToStoredTeams, loadRaceRows } from './lib/team_identity.mjs';
 import { createMikaClient } from './lib/mika_http.mjs';
 import { baseIdp, divisionLabel, extraWavesFor, isOverallWave, isTestResult, parseListPage, parseSeasonGroups, planMisfiledRepairs, resolveCalendarRace } from './lib/mika_list.mjs';
 import { relocateResult } from './lib/misfiled.mjs';
@@ -403,6 +404,9 @@ async function fillFromOverall(group, sonstige, raceId, overallRows, owners) {
         for (const x of r.rows) storedAnywhere.add(String(x.mika_idp));
       }
       const { rows, held } = planOverallFill(items, { family, sex, raceId, storedAnywhere, owners });
+      // One team, one row: a team stored under another spelling is renamed to it, so the insert below
+      // hits the existing row and does nothing (scripts/lib/team_identity.mjs).
+      alignToStoredTeams(rows, await loadRaceRows(async (sql, args) => (await db.execute({ sql, args })).rows, raceId));
       out.held += held;
       if (held) console.log(`   ⚠️ ${raceId} ${family} ${sex}: ${held} result(s) only in the Overall list, too many to add safely; report only.`);
       for (const row of rows) {
