@@ -106,6 +106,26 @@ export function idpFromDetailUrl(url) {
  * a second row without an id (Kuala Lumpur, Sydney, Nashville… on 2026-12-15: 44 rows).
  * storedIdps: Set of ids stored in the race.
  */
+/**
+ * One mika id, one race: results whose id is already stored under another race are left out.
+ * idRace: Map mika id -> race id it is stored under (any race). Returns { keep, foreign } where
+ * foreign counts the left-out results per other race. A big share of foreign ids means the sync read
+ * the wrong race group (Oct 2026: Paris Spring 2025 stored as Bangkok 2025, 2,931 rows).
+ */
+export function dropForeignIds(athletes, raceId, idRace) {
+  const keep = [];
+  const foreign = {};
+  for (const a of athletes ?? []) {
+    const other = a.mika_idp ? idRace.get(String(a.mika_idp)) : null;
+    if (other && other !== raceId) {
+      foreign[other] = (foreign[other] ?? 0) + 1;
+      continue;
+    }
+    keep.push(a);
+  }
+  return { keep, foreign };
+}
+
 export function prepareListResults(athletes, storedIdps = new Set()) {
   const out = [];
   for (const a of athletes ?? []) {

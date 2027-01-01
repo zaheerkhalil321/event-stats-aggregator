@@ -259,7 +259,13 @@ async function scrapeRace(raceMeta, options, seasonSlug) {
       if (rows.length === 0) continue;
       // A result is its mika id: one already stored (under any name) is left as it is. Teams stored
       // without an id yet keep their row under its stored name (lib/team_identity.mjs).
-      const storedIdps = new Set((await client.execute({ sql: `SELECT mika_idp FROM hyrox_athlete_results WHERE race_id = ? AND mika_idp IS NOT NULL AND mika_idp != ''`, args: [raceMeta.id] })).rows.map((r) => String(r.mika_idp)));
+      // Any race: an id stored under another race is that race's result (one mika id, one race).
+      const waveIds = [...new Set(rows.map((a) => a.mika_idp).filter(Boolean))];
+      const storedIdps = new Set();
+      for (let i = 0; i < waveIds.length; i += 300) {
+        const part = waveIds.slice(i, i + 300);
+        for (const r of (await client.execute({ sql: `SELECT mika_idp FROM hyrox_athlete_results WHERE mika_idp IN (${part.map(() => '?').join(',')})`, args: part })).rows) storedIdps.add(String(r.mika_idp));
+      }
       rows = rows.filter((a) => !a.mika_idp || !storedIdps.has(a.mika_idp));
       alignToStoredTeams(rows, await loadRaceRows(async (sql, args) => (await client.execute({ sql, args })).rows, raceMeta.id));
 

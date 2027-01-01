@@ -37,7 +37,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -119,8 +119,24 @@ jobs:
           # Any duplicate, even one fixed here, means a writer let it through: fail loudly.
           if [ "$code" = "2" ] || grep -q "deleted" dups.md 2>/dev/null; then echo "::error::Duplicate team rows found, see dups.md"; exit 1; fi
 
+      - name: One mika id, one race (cross-race check)
+        id: cross
+        if: always()
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          set +e
+          node scripts/check_cross_race_ids.mjs --markdown cross.md
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ -f cross.md ]; then { echo; cat cross.md; } >> report.md; cat cross.md >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ "$code" = "2" ]; then echo "::error::A mika id is stored in two races, see cross.md"; exit 1; fi
+          exit "$code"
+
       - name: Open or update the data-check issue
-        if: always() && (steps.verify.outputs.exit_code == '2' || steps.races.outputs.exit_code == '2' || steps.dups.outcome == 'failure')
+        if: always() && (steps.verify.outputs.exit_code == '2' || steps.races.outputs.exit_code == '2' || steps.dups.outcome == 'failure' || steps.cross.outcome == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -133,7 +149,7 @@ jobs:
           fi
 
       - name: Close the data-check issue when everything matches
-        if: steps.verify.outputs.exit_code == '0' && steps.races.outputs.exit_code == '0' && steps.dups.outcome == 'success'
+        if: steps.verify.outputs.exit_code == '0' && steps.races.outputs.exit_code == '0' && steps.dups.outcome == 'success' && steps.cross.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
