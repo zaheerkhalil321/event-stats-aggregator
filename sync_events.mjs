@@ -27,6 +27,7 @@ import { createClient } from '@libsql/client';
 import * as fs from 'fs';
 import { readFileSync, existsSync } from 'fs';
 import { syncOfficialCalendar } from './sync_calendar.mjs';
+import { countryOf } from './scripts/lib/countries.mjs';
 import { citySlug, pickRaceId } from './scripts/lib/race_slug.mjs';
 import { clockTime } from './scripts/lib/clock_time.mjs';
 import { upsertRaceCodes } from './scripts/lib/race_codes.mjs';
@@ -1095,37 +1096,9 @@ async function getSyncProgress() {
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Helper: Country mapper
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// One list for every importer (scripts/lib/countries.mjs).
 function getCountryByCity(city) {
-  const c = city.toLowerCase();
-  if (c.includes('london') || c.includes('manchester') || c.includes('birmingham') || c.includes('glasgow') || c.includes('cardiff')) return { name: 'United Kingdom', code: 'GB' };
-  if (c.includes('berlin') || c.includes('munich') || c.includes('cologne') || c.includes('frankfurt') || c.includes('hamburg')) return { name: 'Germany', code: 'DE' };
-  if (c.includes('paris') || c.includes('nice')) return { name: 'France', code: 'FR' };
-  if (c.includes('athens')) return { name: 'Greece', code: 'GR' };
-  if (c.includes('acapulco') || c.includes('cancun') || c.includes('guadalajara') || c.includes('mexico')) return { name: 'Mexico', code: 'MX' };
-  if (c.includes('madrid') || c.includes('barcelona') || c.includes('valencia') || c.includes('malaga') || c.includes('bilbao') || c.includes('tenerife')) return { name: 'Spain', code: 'ES' };
-  if (c.includes('milan') || c.includes('rome') || c.includes('rimini') || c.includes('turin')) return { name: 'Italy', code: 'IT' };
-  if (c.includes('chiba') || c.includes('osaka') || c.includes('tokyo')) return { name: 'Japan', code: 'JP' };
-  if (c.includes('istanbul') || c.includes('izmir')) return { name: 'Turkey', code: 'TR' };
-  if (c.includes('jakarta')) return { name: 'Indonesia', code: 'ID' };
-  if (c.includes('shanghai') || c.includes('beijing') || c.includes('shenzhen') || c.includes('chengdu') || c.includes('hangzhou')) return { name: 'China', code: 'CN' };
-  if (c.includes('new york') || c.includes('chicago') || c.includes('miami') || c.includes('houston') || c.includes('atlanta') || c.includes('dallas') || c.includes('washington') || c.includes('los angeles') || c.includes('phoenix') || c.includes('las vegas')) return { name: 'United States', code: 'US' };
-  if (c.includes('sydney') || c.includes('melbourne') || c.includes('brisbane') || c.includes('perth')) return { name: 'Australia', code: 'AU' };
-  if (c.includes('singapore')) return { name: 'Singapore', code: 'SG' };
-  if (c.includes('hong kong')) return { name: 'Hong Kong', code: 'HK' };
-  if (c.includes('bangkok')) return { name: 'Thailand', code: 'TH' };
-  if (c.includes('dubai') || c.includes('sharjah') || c.includes('abu dhabi')) return { name: 'United Arab Emirates', code: 'AE' };
-  if (c.includes('shanghai') || c.includes('beijing') || c.includes('shenzhen') || c.includes('chengdu')) return { name: 'China', code: 'CN' };
-  if (c.includes('incheon') || c.includes('seoul')) return { name: 'South Korea', code: 'KR' };
-  if (c.includes('taipei')) return { name: 'Taiwan', code: 'TW' };
-  if (c.includes('mumbai') || c.includes('delhi')) return { name: 'India', code: 'IN' };
-  if (c.includes('cape town') || c.includes('johannesburg')) return { name: 'South Africa', code: 'ZA' };
-  if (c.includes('toronto')) return { name: 'Canada', code: 'CA' };
-  if (c.includes('amsterdam') || c.includes('rotterdam') || c.includes('maastricht') || c.includes('heerenveen')) return { name: 'Netherlands', code: 'NL' };
-  if (c.includes('vienna')) return { name: 'Austria', code: 'AT' };
-  if (c.includes('warsaw') || c.includes('katowice') || c.includes('poznan')) return { name: 'Poland', code: 'PL' };
-  if (c.includes('copenhagen')) return { name: 'Denmark', code: 'DK' };
-  if (c.includes('stockholm')) return { name: 'Sweden', code: 'SE' };
-  return { name: 'International', code: 'XX' };
+  return countryOf({ city });
 }
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -1394,6 +1367,7 @@ async function discoverOfficialRaces(page, seasonSlug, seasonLabel) {
   }).filter((race) => race && !DUPLICATE_RACE_IDS.has(race.id));
 }
 
+// A known country is never replaced by an unknown one (International / XX) on conflict.
 async function upsertRaceHeader(race) {
   if (IS_TEST) return;
   const sql = `
@@ -1406,8 +1380,8 @@ async function upsertRaceHeader(race) {
     ON CONFLICT (id) DO UPDATE SET
       name = EXCLUDED.name,
       city = EXCLUDED.city,
-      country = EXCLUDED.country,
-      country_code = EXCLUDED.country_code,
+      country = CASE WHEN EXCLUDED.country_code IS NULL OR EXCLUDED.country_code IN ('XX', 'INT') THEN hyrox_races.country ELSE EXCLUDED.country END,
+      country_code = CASE WHEN EXCLUDED.country_code IS NULL OR EXCLUDED.country_code IN ('XX', 'INT') THEN hyrox_races.country_code ELSE EXCLUDED.country_code END,
       date = CASE 
         WHEN EXCLUDED.date::text NOT LIKE '%12-31' THEN EXCLUDED.date 
         WHEN hyrox_races.date IS NOT NULL AND hyrox_races.date::text NOT LIKE '%12-31' THEN hyrox_races.date 
