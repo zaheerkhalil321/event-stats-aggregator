@@ -160,3 +160,80 @@ export const DIVISION_STATS_DDL = [
     updated_at TEXT NOT NULL
   )`,
 ];
+
+// ---------- saved per-race histograms (incremental build) ----------
+// Each finished race's histograms per division are kept in race_division_hist. A weekly build then
+// reads only races that are new or changed and adds the saved histograms of the others. Adding
+// histograms gives exactly the numbers a full scan gives, because every stat is computed from them.
+
+export const RACE_HIST_DDL = `CREATE TABLE IF NOT EXISTS race_division_hist (
+  race_id     TEXT NOT NULL,
+  division    TEXT NOT NULL,
+  signature   TEXT NOT NULL,
+  data        TEXT NOT NULL,
+  computed_at TEXT NOT NULL,
+  PRIMARY KEY (race_id, division)
+)`;
+
+const histToPairs = (map) => [...map.entries()].sort((a, b) => a[0] - b[0]);
+const pairsToHist = (pairs) => new Map(pairs);
+
+/** Accumulator -> JSON text for race_division_hist.data. */
+export function serializeAcc(acc) {
+  return JSON.stringify({
+    r: acc.rowsTotal,
+    p: histToPairs(acc.pct),
+    t: histToPairs(acc.total),
+    s: Object.fromEntries(STATIONS.map((k) => [k, histToPairs(acc.stations[k])])),
+  });
+}
+
+/** JSON text from race_division_hist.data -> accumulator. */
+export function deserializeAcc(text) {
+  const o = JSON.parse(text);
+  const acc = newDivisionAcc();
+  acc.rowsTotal = o.r;
+  acc.pct = pairsToHist(o.p);
+  acc.total = pairsToHist(o.t);
+  for (const k of STATIONS) acc.stations[k] = pairsToHist(o.s?.[k] ?? []);
+  return acc;
+}
+
+const addHist = (into, from) => {
+  for (const [v, c] of from) into.set(v, (into.get(v) || 0) + c);
+};
+
+/** Adds accumulator `from` into `into` (same result as if all rows had gone into `into`). */
+export function mergeAcc(into, from) {
+  into.rowsTotal += from.rowsTotal;
+  addHist(into.pct, from.pct);
+  addHist(into.total, from.total);
+  for (const k of STATIONS) addHist(into.stations[k], from.stations[k]);
+  return into;
+}
+
+// Seconds of an HH:MM:SS / MM:SS text column, in SQL (0 when empty or not a time).
+const secSql = (col) => `COALESCE(CASE
+  WHEN ${col} GLOB '[0-9]*:[0-9][0-9]:[0-9][0-9]*' THEN CAST(substr(${col}, 1, instr(${col}, ':') - 1) AS INTEGER) * 3600
+    + CAST(substr(${col}, instr(${col}, ':') + 1, 2) AS INTEGER) * 60 + CAST(substr(${col}, instr(${col}, ':') + 4, 2) AS INTEGER)
+  WHEN ${col} GLOB '[0-9]*:[0-9][0-9]*' THEN CAST(substr(${col}, 1, instr(${col}, ':') - 1) AS INTEGER) * 60
+    + CAST(substr(${col}, instr(${col}, ':') + 1, 2) AS INTEGER)
+  ELSE 0 END, 0)`;
+
+/**
+ * One query per race, answered with a few small rows: per division, the numbers that change when
+ * any result of the race changes (added, removed, moved, disqualified, time corrected, splits
+ * filled in). A race is read again only when one of them differs from what was saved.
+ */
+export const RACE_SIGNATURE_SQL = `SELECT division,
+  COUNT(*) AS n,
+  SUM(CASE WHEN disqual_reason IS NOT NULL AND TRIM(disqual_reason) <> '' THEN 1 ELSE 0 END) AS dq,
+  SUM(${secSql('total_time')}) AS t,
+  ${STATIONS.map((k) => `SUM(${secSql(k)}) AS s_${k}`).join(',\n  ')},
+  MAX(updated_at) AS u
+FROM hyrox_athlete_results WHERE race_id = ? GROUP BY division`;
+
+/** Signature text of one division from a RACE_SIGNATURE_SQL row. */
+export function signatureOf(row) {
+  return [row.n, row.dq, row.t, ...STATIONS.map((k) => row[`s_${k}`]), row.u ?? ''].map((v) => String(v ?? '')).join('|');
+}
