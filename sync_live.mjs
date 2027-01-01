@@ -33,6 +33,7 @@ import { raceOwners } from './scripts/lib/overall_owners.mjs';
 import { relocateResult } from './scripts/lib/misfiled.mjs';
 import { STALE_MINUTES, STARTLIST_DDL, looksUnmatched, raceInStartlistWindow, racingFreshness, recordPassStats, refreshRacing, removeOldStartlists, syncStartlist } from './scripts/lib/live_tracking.mjs';
 import { laneFilter } from './scripts/lib/live_planner.mjs';
+import { alignToStoredTeams, loadRaceRows } from './scripts/lib/team_identity.mjs';
 import { cleanDisqualReason } from './scripts/lib/athlete_update_sql.mjs';
 import { upsertRaceCodes } from './scripts/lib/race_codes.mjs';
 import { refreshRaceDivisionCounts } from './scripts/lib/race_division_counts.mjs';
@@ -461,6 +462,15 @@ async function separateSameNames(athletes) {
 async function upsertLiveAthletes(athletes) {
   if (athletes.length === 0 || IS_TEST) return;
   athletes = await separateSameNames(athletes);
+
+  // One team, one row: a team already stored under another spelling keeps that row
+  // (scripts/lib/team_identity.mjs). A failed read throws, so nothing is written blind.
+  if (turso) {
+    for (const raceId of [...new Set(athletes.map((a) => a.race_id))]) {
+      const stored = await loadRaceRows(async (sql, args) => (await turso.execute({ sql, args })).rows, raceId);
+      alignToStoredTeams(athletes.filter((a) => a.race_id === raceId), stored);
+    }
+  }
 
   // Deduplicate within batch to prevent collisions on both (race, name, div) and (race, mika_idp)
   const uniqueMap = new Map();

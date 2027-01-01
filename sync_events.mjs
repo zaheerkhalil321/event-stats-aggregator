@@ -28,6 +28,7 @@ import * as fs from 'fs';
 import { readFileSync, existsSync } from 'fs';
 import { syncOfficialCalendar } from './sync_calendar.mjs';
 import { countryOf } from './scripts/lib/countries.mjs';
+import { alignToStoredTeams, loadRaceRows } from './scripts/lib/team_identity.mjs';
 import { citySlug, pickRaceId } from './scripts/lib/race_slug.mjs';
 import { clockTime } from './scripts/lib/clock_time.mjs';
 import { upsertRaceCodes } from './scripts/lib/race_codes.mjs';
@@ -950,6 +951,15 @@ async function batchUpsert(athletes) {
   athletes = prepareListResults(athletes, storedIdps);
   if (athletes.length < before) console.log(`   ↩️ ${before - athletes.length} result(s) already stored under their mika id; left as they are.`);
   if (!athletes.length) return true;
+
+  // One team, one row: a team already stored under another spelling ("A, A, B, B" / "A, B") keeps
+  // that row (scripts/lib/team_identity.mjs). A failed read throws, so nothing is written blind.
+  let renamedTeams = 0;
+  for (const raceId of turso ? raceIds : []) {
+    const stored = await loadRaceRows(async (sql, args) => (await turso.execute({ sql, args })).rows, raceId);
+    renamedTeams += alignToStoredTeams(athletes.filter((a) => a.race_id === raceId), stored);
+  }
+  if (renamedTeams) console.log(`   👥 ${renamedTeams} team result(s) matched to their stored row under its stored name.`);
 
   // Deduplicate by conflict key (race_id, full_name, division) to prevent Postgres ERROR 21000
   const uniqueMap = new Map();
