@@ -54,6 +54,13 @@ const LIMIT_RACES = getArg('limit-races') ? parseInt(getArg('limit-races'), 10) 
 const DEADLINE = getArg('until') ? parseInt(getArg('until'), 10) * 1000 : Infinity;
 const WAVE_CONCURRENCY = 4;
 
+// Races not scanned again. 'no_group' is retried after a week: on 2026-10-18, while mika moved host,
+// 50 races were marked no_group (no season page) and then skipped for good. A 'done' race that still
+// had many rows without an idp is retried weekly too (the time or name rules may match them now).
+export const SETTLED_RACES_SQL = `SELECT race_id FROM mika_discovery_log
+  WHERE (status = 'done' AND (COALESCE(still_missing, 0) < 200 OR finished_at > datetime('now', '-7 days')))
+     OR (status = 'no_group' AND finished_at > datetime('now', '-7 days'))`;
+
 const SEASON_SLUGS = ['season-9', 'season-8', 'season-7', 'season-6', 'season-5', 'season-4', 'season-3', 'season-2'];
 // A race group is only trusted when its first list page contains at least this many of the race's athletes.
 const PROBE_MIN_HITS = 10;
@@ -427,7 +434,7 @@ async function main() {
           FROM hyrox_athlete_results a JOIN hyrox_races r ON a.race_id = r.id
           WHERE 1 = 1
             ${TARGET_RACE ? 'AND r.id = ?' : ''}
-            ${logExists && !RETRY_DONE && !TARGET_RACE ? `AND r.id NOT IN (SELECT race_id FROM mika_discovery_log WHERE status IN ('done', 'no_group'))` : ''}
+            ${logExists && !RETRY_DONE && !TARGET_RACE ? `AND r.id NOT IN (${SETTLED_RACES_SQL})` : ''}
           GROUP BY r.id
           HAVING missing > 0
           ORDER BY (missing * 1.0 / total) DESC, missing DESC`,
