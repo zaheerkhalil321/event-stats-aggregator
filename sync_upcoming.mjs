@@ -20,6 +20,8 @@
 
 import { createClient } from '@libsql/client';
 import dotenv from 'dotenv';
+import { countryOf, isUnknownCountry } from './scripts/lib/countries.mjs';
+import { cleanVenue } from './scripts/lib/race_info.mjs';
 
 dotenv.config();
 
@@ -27,25 +29,6 @@ const APPLY = process.argv.includes('--apply');
 const STATUS_ONLY = process.argv.includes('--status-only');
 const CALENDAR_URL = 'https://hyrox.com/find-my-race/';
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
-// Cities whose earlier races carry no usable country (fallback for "International").
-const COUNTRY_BY_CITY = {
-  hamburg: ['Germany', 'DE'], dusseldorf: ['Germany', 'DE'], frankfurt: ['Germany', 'DE'], cologne: ['Germany', 'DE'],
-  birmingham: ['United Kingdom', 'GB'], london: ['United Kingdom', 'GB'], manchester: ['United Kingdom', 'GB'],
-  glasgow: ['United Kingdom', 'GB'], cardiff: ['United Kingdom', 'GB'],
-  tampa: ['United States', 'US'], denver: ['United States', 'US'], nashville: ['United States', 'US'],
-  'san-diego': ['United States', 'US'], portland: ['United States', 'US'], dallas: ['United States', 'US'],
-  cairo: ['Egypt', 'EG'], guangzhou: ['China', 'CN'], sanya: ['China', 'CN'], 'rio-de-janeiro': ['Brazil', 'BR'],
-  utrecht: ['Netherlands', 'NL'], gujarat: ['India', 'IN'], noida: ['India', 'IN'], bengaluru: ['India', 'IN'],
-  'kuala-lumpur': ['Malaysia', 'MY'], gent: ['Belgium', 'BE'], mechelen: ['Belgium', 'BE'], helsinki: ['Finland', 'FI'],
-  verona: ['Italy', 'IT'], bari: ['Italy', 'IT'], hanoi: ['Vietnam', 'VN'], 'buenos-aires': ['Argentina', 'AR'],
-  paris: ['France', 'FR'], lyon: ['France', 'FR'], nagoya: ['Japan', 'JP'], monterrey: ['Mexico', 'MX'],
-  ottawa: ['Canada', 'CA'], krakow: ['Poland', 'PL'], riga: ['Latvia', 'LV'], seoul: ['South Korea', 'KR'],
-  'world-championships-hong-kong': ['Hong Kong', 'HK'], 'hong-kong': ['Hong Kong', 'HK'],
-};
-const countryForId = (id) => {
-  const key = Object.keys(COUNTRY_BY_CITY).sort((a, b) => b.length - a.length).find((k) => String(id).startsWith(`${k}-`));
-  return key ? COUNTRY_BY_CITY[key] : null;
-};
 
 const INFO_COLUMNS = ['image_url', 'venue', 'venue_name', 'sponsor_name', 'course_map_url', 'lap_instructions',
   'athlete_guide_url', 'race_schedule', 'check_in_info', 'ceremony_times', 'event_page_url'];
@@ -179,6 +162,7 @@ async function main() {
     const placeholders = races.filter((r) => r.id !== id && r.event_page_url === ev.url && isPlaceholderDate(r) && Number(r.athletes) === 0);
     const info = {};
     for (const p of placeholders) for (const c of INFO_COLUMNS) if (p[c] != null && info[c] == null) info[c] = p[c];
+    if ('venue' in info) info.venue = cleanVenue(info.venue);
     if (ev.image) info.image_url = info.image_url ?? ev.image;
     info.event_page_url = ev.url;
     claimed.add(id);
@@ -188,11 +172,12 @@ async function main() {
       plan.update.push({ id, ev, info, changed, before: `${target.date}..${target.end_date ?? '∅'}` });
     } else {
       // Country from an earlier race in the same city (dublin-2025 → Ireland), else "International".
-      const sameCity = races.filter((r) => String(r.id).startsWith(`${base}-`) && r.country && r.country !== 'International')
+      const sameCity = races.filter((r) => String(r.id).startsWith(`${base}-`) && r.country && !isUnknownCountry(r.country_code))
         .sort((a, b) => String(b.date).localeCompare(String(a.date)))[0];
-      const mapped = countryForId(id);
+      // Else the shared city list (scripts/lib/countries.mjs); unknown stays International / XX.
+      const listed = countryOf({ city: ev.city, name: ev.title });
       const country = sameCity ? { country: sameCity.country, country_code: sameCity.country_code }
-        : mapped ? { country: mapped[0], country_code: mapped[1] } : { country: 'International', country_code: 'INT' };
+        : { country: listed.name, country_code: listed.code };
       plan.insert.push({ id, ev, info, country });
     }
     for (const p of placeholders) plan.merge.push({ from: p.id, into: id });
@@ -239,11 +224,13 @@ async function main() {
     for (const d of plan.drop) {
       stmts.push({ sql: `DELETE FROM hyrox_races WHERE id = ? AND status = 'upcoming' AND NOT EXISTS (SELECT 1 FROM hyrox_athlete_results a WHERE a.race_id = ?)`, args: [d.id, d.id] });
     }
-    // Upcoming/live races still marked "International" get the country of their city.
-    const intl = races.filter((r) => ['upcoming', 'live'].includes(r.status) && r.country === 'International');
+    // Races still marked "International" get the country of their city (scripts/lib/countries.mjs).
+    const intl = races.filter((r) => isUnknownCountry(r.country_code));
     for (const r of intl) {
-      const mapped = countryForId(r.id);
-      if (mapped) stmts.push({ sql: `UPDATE hyrox_races SET country = ?, country_code = ? WHERE id = ? AND country = 'International'`, args: [mapped[0], mapped[1], r.id] });
+      const c = countryOf({ city: r.city ?? String(r.id).replace(/-\d{4}$/, '').replace(/-/g, ' '), name: r.name });
+      if (!isUnknownCountry(c.code)) {
+        stmts.push({ sql: `UPDATE hyrox_races SET country = ?, country_code = ? WHERE id = ? AND (country_code IS NULL OR country_code IN ('XX', 'INT'))`, args: [c.name, c.code, r.id] });
+      }
     }
     if (stmts.length) await db.batch(stmts, 'write');
     console.log(`\n✅ Applied ${stmts.length} statement(s).`);
