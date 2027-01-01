@@ -31,7 +31,9 @@ const CALENDAR_URL = 'https://hyrox.com/find-my-race/';
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 
 const INFO_COLUMNS = ['image_url', 'venue', 'venue_name', 'sponsor_name', 'course_map_url', 'lap_instructions',
-  'athlete_guide_url', 'race_schedule', 'check_in_info', 'ceremony_times', 'event_page_url'];
+  'athlete_guide_url', 'race_schedule', 'check_in_info', 'ceremony_times', 'event_page_url', 'registration_url'];
+const UA = 'Mozilla/5.0 (compatible; hyrox-calendar-sync; weekly)';
+const PAGE_GAP_MS = 1200; // event pages are read one at a time, politely
 
 let client = null;
 const db = {
@@ -69,6 +71,30 @@ export function cityFromTitle(title) {
   const city = after.replace(/\byoungstars\b/i, '').replace(/\s+/g, ' ').trim()
     .toLowerCase().replace(/(^|[\s-])\S/g, (c) => c.toUpperCase());
   return { city, youngstars };
+}
+
+/**
+ * Title sponsor and athlete ticket link from a race's hyrox.com event page. The page disappears after
+ * the race, so both are stored while it exists and kept afterwards.
+ *   <title>Creapure HYROX Manchester | HYROX</title>  -> sponsor_name "Creapure"
+ *   <a href="https://gb.hyrox.com/event/hyrox-manchester-season-26-27-mn4iut?useEmbed=true">Athlete Tickets</a>
+ *                                                     -> registration_url without the embed flag
+ */
+export function parseEventPage(html) {
+  const h = String(html ?? '');
+  const title = decode(h.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '').replace(/\s*\|\s*HYROX\s*$/i, '').trim();
+  const prefix = title.match(/^(.+?)\s+HYROX\b/i)?.[1]?.trim() ?? '';
+  const sponsor_name = prefix && !/^hyrox$/i.test(prefix) ? prefix : null;
+  let registration_url = null;
+  for (const m of h.matchAll(/<a[^>]*href="(https:\/\/[a-z-]+\.hyrox\.[a-z.]+\/event\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)) {
+    if (/^https:\/\/(www\.)?hyrox\.com\//i.test(m[1])) continue;
+    const text = decode(m[2]).toLowerCase();
+    if (/spectator/.test(text)) continue;
+    const url = decode(m[1]).replace(/[?&]useEmbed=true$/i, '');
+    if (!registration_url || /athlete|buy|ticket/.test(text)) registration_url = url;
+    if (/athlete/.test(text)) break;
+  }
+  return { sponsor_name, registration_url };
 }
 
 export function parseCalendar(html) {
@@ -127,7 +153,7 @@ async function main() {
   console.log(`📅 HYROX calendar sync ${APPLY ? '' : '(dry run — add --apply to write)'}`);
   if (STATUS_ONLY) return refreshStatuses();
 
-  const res = await fetch(CALENDAR_URL, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; hyrox-calendar-sync; weekly)' } });
+  const res = await fetch(CALENDAR_URL, { headers: { 'User-Agent': UA } });
   if (!res.ok) throw new Error(`calendar page returned HTTP ${res.status}`);
   const events = parseCalendar(await res.text()).filter((e) => e.start);
   console.log(`Calendar events with dates: ${events.length}`);
@@ -165,6 +191,13 @@ async function main() {
     if ('venue' in info) info.venue = cleanVenue(info.venue);
     if (ev.image) info.image_url = info.image_url ?? ev.image;
     info.event_page_url = ev.url;
+    // Sponsor and ticket link from the event page itself (one request per race, spaced out).
+    const page = await fetch(ev.url, { headers: { 'User-Agent': UA } }).catch(() => null);
+    if (page?.ok) {
+      const found = parseEventPage(await page.text());
+      for (const [k, v] of Object.entries(found)) if (v) info[k] = info[k] ?? v;
+    }
+    await new Promise((r) => setTimeout(r, PAGE_GAP_MS));
     claimed.add(id);
 
     if (target) {
@@ -190,6 +223,8 @@ async function main() {
   plan.drop = races.filter((r) => isPlaceholderDate(r) && r.status === 'upcoming' && Number(r.athletes) === 0
     && !kept.has(r.id) && !merged.has(r.id));
 
+  const all = [...plan.update, ...plan.insert];
+  console.log(`\n🔗 From event pages: ticket link for ${all.filter((x) => x.info.registration_url).length}/${all.length} races, title sponsor for ${all.filter((x) => x.info.sponsor_name).length}/${all.length}`);
   const dateUpdates = plan.update.filter((u) => u.changed);
   console.log(`\n✏️  Date fixes on existing races: ${dateUpdates.length}`);
   for (const u of dateUpdates) console.log(`   ${u.id}: ${u.before} → ${u.ev.start}..${u.ev.end}  (${u.ev.title})`);
