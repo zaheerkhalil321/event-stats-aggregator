@@ -17,6 +17,7 @@
  *   node scripts/build_division_stats.mjs --target-url http://127.0.0.1:8081 --target-token local
  *       (read from the live DB, write the stats somewhere else, e.g. a local test DB)
  *   node scripts/build_division_stats.mjs --dry-run             # compute and print, write nothing
+ *   node scripts/build_division_stats.mjs --dry-run --races london-2026,paris-2026   # only these races (testing)
  */
 
 import crypto from 'crypto';
@@ -38,6 +39,14 @@ const FORCE = flag('--force');
 const DRY = flag('--dry-run');
 const MAX_AGE_DAYS = Number(opt('--max-age-days', '7'));
 const PAUSE_MS = Number(opt('--pause-ms', '250'));
+// Rows per query. One answer for a whole big race (London 2026: 25k+ rows) is more than the
+// database sends at once (RESPONSE_TOO_LARGE, every weekly run from 15 Dec 2026), so races are read
+// in pages of this many rows, in id order.
+const PAGE = Number(opt('--page', '5000'));
+const RACES = opt('--races', '')
+  .split(',')
+  .map((r) => r.trim())
+  .filter(Boolean);
 const ONLY = opt('--divisions', '')
   .split(',')
   .map((d) => d.trim().toUpperCase())
@@ -54,13 +63,14 @@ const STATS_VERSION = 'v2-no-dsq';
 
 async function main() {
   const t0 = Date.now();
+  if (RACES.length && !DRY) throw new Error('--races is for testing: use it with --dry-run (stats from some races only must not be saved)');
   if (!DRY) for (const ddl of DIVISION_STATS_DDL) await target.execute(ddl);
 
   // 1. Fingerprint: row count per race, read from the race_id index only.
   const counts = await source.execute(
     'SELECT race_id, COUNT(*) AS n FROM hyrox_athlete_results INDEXED BY idx_turso_race_id GROUP BY race_id ORDER BY race_id',
   );
-  const raceIds = counts.rows.map((r) => String(r.race_id));
+  const raceIds = counts.rows.map((r) => String(r.race_id)).filter((id) => !RACES.length || RACES.includes(id));
   const fingerprint = crypto
     .createHash('sha1')
     // STATS_VERSION changes the fingerprint when the rules change (v2: DSQ times left out).
@@ -81,21 +91,25 @@ async function main() {
   }
 
   // 2. Read race by race and accumulate per division.
-  const cols = ['division', 'total_time', 'disqual_reason', ...STATIONS].join(', ');
+  const cols = ['id', 'division', 'total_time', 'disqual_reason', ...STATIONS].join(', ');
   const divFilter = ONLY.length ? ` AND division IN (${ONLY.map(() => '?').join(', ')})` : '';
   const accs = new Map();
   let rows = 0;
   for (let i = 0; i < raceIds.length; i++) {
-    const res = await source.execute({
-      sql: `SELECT ${cols} FROM hyrox_athlete_results WHERE race_id = ?${divFilter}`,
-      args: [raceIds[i], ...ONLY],
-    });
-    for (const row of res.rows) {
-      const division = String(row.division ?? '');
-      if (!accs.has(division)) accs.set(division, newDivisionAcc());
-      addRow(accs.get(division), row);
+    for (let lastId = 0; ;) {
+      const res = await source.execute({
+        sql: `SELECT ${cols} FROM hyrox_athlete_results WHERE race_id = ? AND id > ?${divFilter} ORDER BY id LIMIT ${PAGE}`,
+        args: [raceIds[i], lastId, ...ONLY],
+      });
+      for (const row of res.rows) {
+        const division = String(row.division ?? '');
+        if (!accs.has(division)) accs.set(division, newDivisionAcc());
+        addRow(accs.get(division), row);
+      }
+      rows += res.rows.length;
+      if (res.rows.length < PAGE) break;
+      lastId = Number(res.rows[res.rows.length - 1].id);
     }
-    rows += res.rows.length;
     if ((i + 1) % 50 === 0) console.log(`  ${i + 1}/${raceIds.length} races, ${rows.toLocaleString()} rows`);
     if (PAUSE_MS) await sleep(PAUSE_MS);
   }
