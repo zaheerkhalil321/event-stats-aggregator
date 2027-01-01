@@ -118,4 +118,15 @@ describe('Athlete enrichment SQL', () => {
     await db.execute(updateSql({ id: 5, dns: true, disqual_reason: 'Disqual Reason' }));
     assert.equal((await row(5)).disqual_reason, 'DNS');
   });
+
+  it("marks a page without a replay with '{}' so the row is not read again, and keeps a real replay", async () => {
+    await db.execute(`INSERT INTO hyrox_athlete_results (id) VALUES (6), (7), (8)`);
+    await db.execute(updateSql({ id: 6, run_1: '00:04:00', cumulative_times: null }));
+    assert.equal((await row(6)).cumulative_times, '{}');
+    await db.execute(updateSql({ id: 7, dns: true }));
+    assert.equal((await row(7)).cumulative_times, '{}');
+    await db.execute(`UPDATE hyrox_athlete_results SET cumulative_times = '{"Start":"09:00:00"}' WHERE id = 8`);
+    await db.execute(updateSql({ id: 8, run_1: '00:04:00', cumulative_times: null }));
+    assert.equal((await row(8)).cumulative_times, '{"Start":"09:00:00"}');
+  });
 });
