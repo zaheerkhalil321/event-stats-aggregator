@@ -26,6 +26,7 @@ import fs from 'node:fs';
 import { chromium } from 'playwright';
 import { createClient } from '@libsql/client';
 import { reconnectingClient } from './scripts/lib/db_retry.mjs';
+import { countryOf } from './scripts/lib/countries.mjs';
 import { createMikaClient } from './scripts/lib/mika_http.mjs';
 import { assignDistinctNames, baseIdp, divisionLabel as waveDivision, extraWavesFor, isOverallWave, isTestResult, normalizeFinishTime, parseListPage, reassignByOwner, resolveCalendarRace, waveFamily } from './scripts/lib/mika_list.mjs';
 import { raceOwners } from './scripts/lib/overall_owners.mjs';
@@ -681,22 +682,8 @@ function getRaceMetadata(label) {
   }
 
   // Country & code mapping
-  let country = 'International';
-  let countryCode = 'XX';
-  const cl = city.toLowerCase();
-  if (cl.includes('athens')) { country = 'Greece'; countryCode = 'GR'; }
-  else if (cl.includes('acapulco') || cl.includes('cancun') || cl.includes('mexico')) { country = 'Mexico'; countryCode = 'MX'; }
-  else if (cl.includes('tenerife') || cl.includes('madrid') || cl.includes('barcelona') || cl.includes('valencia') || cl.includes('malaga') || cl.includes('bilbao')) { country = 'Spain'; countryCode = 'ES'; }
-  else if (cl.includes('washington') || cl.includes('new york') || cl.includes('chicago') || cl.includes('miami') || cl.includes('houston') || cl.includes('dallas') || cl.includes('phoenix') || cl.includes('las vegas') || cl.includes('salt lake city')) { country = 'United States'; countryCode = 'US'; }
-  else if (cl.includes('perth') || cl.includes('sydney') || cl.includes('melbourne') || cl.includes('brisbane')) { country = 'Australia'; countryCode = 'AU'; }
-  else if (cl.includes('bangkok')) { country = 'Thailand'; countryCode = 'TH'; }
-  else if (cl.includes('cape town')) { country = 'South Africa'; countryCode = 'ZA'; }
-  else if (cl.includes('beijing') || cl.includes('shenzhen') || cl.includes('chengdu') || cl.includes('hangzhou') || cl.includes('shanghai')) { country = 'China'; countryCode = 'CN'; }
-  else if (cl.includes('chiba') || cl.includes('osaka') || cl.includes('tokyo')) { country = 'Japan'; countryCode = 'JP'; }
-  else if (cl.includes('istanbul') || cl.includes('izmir')) { country = 'Turkey'; countryCode = 'TR'; }
-  else if (cl.includes('delhi') || cl.includes('mumbai')) { country = 'India'; countryCode = 'IN'; }
-  else if (cl.includes('jakarta')) { country = 'Indonesia'; countryCode = 'ID'; }
-  else if (cl.includes('maastricht') || cl.includes('amsterdam')) { country = 'Netherlands'; countryCode = 'NL'; }
+  // One list for every importer (scripts/lib/countries.mjs).
+  const { name: country, code: countryCode } = countryOf({ city });
 
   const known = KNOWN_DATES[id] || {};
   const raceDate = known.date || '2026-12-31';
@@ -741,8 +728,8 @@ async function upsertLiveRaceHeader(race) {
     ON CONFLICT (id) DO UPDATE SET
       name         = EXCLUDED.name,
       city         = EXCLUDED.city,
-      country      = EXCLUDED.country,
-      country_code = EXCLUDED.country_code,
+      country = CASE WHEN EXCLUDED.country_code IS NULL OR EXCLUDED.country_code IN ('XX', 'INT') THEN hyrox_races.country ELSE EXCLUDED.country END,
+      country_code = CASE WHEN EXCLUDED.country_code IS NULL OR EXCLUDED.country_code IN ('XX', 'INT') THEN hyrox_races.country_code ELSE EXCLUDED.country_code END,
       status       = ${esc(status)},
       season       = EXCLUDED.season,
       date         = CASE 

@@ -1,5 +1,6 @@
 import { chromium } from 'playwright';
 import { readFileSync, existsSync } from 'fs';
+import { countryOf } from './scripts/lib/countries.mjs';
 
 // Auto-load .env
 if (!process.env.SUPABASE_ACCESS_TOKEN && existsSync('.env')) {
@@ -42,35 +43,9 @@ function parseDateStr(str) {
   return { startDate: startDate || '2026-06-01', endDate: endDate || startDate || '2026-06-01' };
 }
 
-function getCountryByCity(city) {
-  const c = (city || '').toLowerCase();
-  if (c.includes('london') || c.includes('manchester') || c.includes('birmingham') || c.includes('glasgow') || c.includes('cardiff')) return { name: 'United Kingdom', code: 'GB' };
-  if (c.includes('berlin') || c.includes('munich') || c.includes('cologne') || c.includes('frankfurt') || c.includes('hamburg')) return { name: 'Germany', code: 'DE' };
-  if (c.includes('paris') || c.includes('nice')) return { name: 'France', code: 'FR' };
-  if (c.includes('madrid') || c.includes('barcelona') || c.includes('valencia') || c.includes('malaga')) return { name: 'Spain', code: 'ES' };
-  if (c.includes('milan') || c.includes('rome') || c.includes('rimini') || c.includes('turin')) return { name: 'Italy', code: 'IT' };
-  if (c.includes('new york') || c.includes('chicago') || c.includes('miami') || c.includes('houston') || c.includes('atlanta') || c.includes('dallas') || c.includes('washington') || c.includes('los angeles') || c.includes('phoenix') || c.includes('las vegas') || c.includes('salt lake')) return { name: 'United States', code: 'US' };
-  if (c.includes('sydney') || c.includes('melbourne') || c.includes('brisbane') || c.includes('perth')) return { name: 'Australia', code: 'AU' };
-  if (c.includes('singapore')) return { name: 'Singapore', code: 'SG' };
-  if (c.includes('hong kong')) return { name: 'Hong Kong', code: 'HK' };
-  if (c.includes('bangkok')) return { name: 'Thailand', code: 'TH' };
-  if (c.includes('dubai') || c.includes('sharjah') || c.includes('abu dhabi')) return { name: 'United Arab Emirates', code: 'AE' };
-  if (c.includes('shanghai') || c.includes('beijing') || c.includes('shenzhen') || c.includes('chengdu')) return { name: 'China', code: 'CN' };
-  if (c.includes('incheon') || c.includes('seoul')) return { name: 'South Korea', code: 'KR' };
-  if (c.includes('taipei')) return { name: 'Taiwan', code: 'TW' };
-  if (c.includes('mumbai') || c.includes('delhi')) return { name: 'India', code: 'IN' };
-  if (c.includes('cape town') || c.includes('johannesburg')) return { name: 'South Africa', code: 'ZA' };
-  if (c.includes('toronto')) return { name: 'Canada', code: 'CA' };
-  if (c.includes('amsterdam') || c.includes('rotterdam') || c.includes('maastricht') || c.includes('heerenveen')) return { name: 'Netherlands', code: 'NL' };
-  if (c.includes('vienna')) return { name: 'Austria', code: 'AT' };
-  if (c.includes('warsaw') || c.includes('katowice') || c.includes('poznan')) return { name: 'Poland', code: 'PL' };
-  if (c.includes('copenhagen')) return { name: 'Denmark', code: 'DK' };
-  if (c.includes('stockholm')) return { name: 'Sweden', code: 'SE' };
-  if (c.includes('oslo')) return { name: 'Norway', code: 'NO' };
-  if (c.includes('helsinki')) return { name: 'Finland', code: 'FI' };
-  if (c.includes('chiba') || c.includes('osaka') || c.includes('tokyo')) return { name: 'Japan', code: 'JP' };
-  if (c.includes('istanbul') || c.includes('izmir')) return { name: 'Turkey', code: 'TR' };
-  return { name: 'International', code: 'XX' };
+// One list for every importer (scripts/lib/countries.mjs).
+function getCountryByCity(city, name) {
+  return countryOf({ city, name });
 }
 
 const CITY_COORDINATES = {
@@ -298,7 +273,7 @@ export async function syncOfficialCalendar(page) {
     const slug = `${city.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${year}`;
     const season = (year === '2026' || year === '2027') ? '26/27' : '25/26';
     const isPast = new Date(endDate) < new Date();
-    const countryObj = getCountryByCity(city);
+    const countryObj = getCountryByCity(city, cleanName);
     const coords = getCityCoords(city);
 
     parsedRaces.push({
@@ -379,8 +354,8 @@ export async function syncOfficialCalendar(page) {
         name              = EXCLUDED.name,
         city              = EXCLUDED.city,
         city_code         = COALESCE(EXCLUDED.city_code,         hyrox_races.city_code),
-        country           = COALESCE(EXCLUDED.country,           hyrox_races.country),
-        country_code      = COALESCE(EXCLUDED.country_code,      hyrox_races.country_code),
+        country = CASE WHEN EXCLUDED.country_code IS NULL OR EXCLUDED.country_code IN ('XX', 'INT') THEN hyrox_races.country ELSE EXCLUDED.country END,
+        country_code = CASE WHEN EXCLUDED.country_code IS NULL OR EXCLUDED.country_code IN ('XX', 'INT') THEN hyrox_races.country_code ELSE EXCLUDED.country_code END,
         date              = EXCLUDED.date,
         end_date          = EXCLUDED.end_date,
         season            = EXCLUDED.season,
