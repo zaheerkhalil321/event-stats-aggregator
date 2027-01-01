@@ -29,6 +29,7 @@ import { readFileSync, existsSync } from 'fs';
 import { syncOfficialCalendar } from './sync_calendar.mjs';
 import { countryOf } from './scripts/lib/countries.mjs';
 import { alignToStoredTeams, loadRaceRows } from './scripts/lib/team_identity.mjs';
+import { dropForeignIds } from './scripts/lib/extra_results.mjs';
 import { citySlug, pickRaceId } from './scripts/lib/race_slug.mjs';
 import { clockTime } from './scripts/lib/clock_time.mjs';
 import { upsertRaceCodes } from './scripts/lib/race_codes.mjs';
@@ -951,6 +952,29 @@ async function batchUpsert(athletes) {
   athletes = prepareListResults(athletes, storedIdps);
   if (athletes.length < before) console.log(`   ↩️ ${before - athletes.length} result(s) already stored under their mika id; left as they are.`);
   if (!athletes.length) return true;
+
+  // One mika id, one race: a result whose id is stored under another race is not stored again here.
+  if (turso) {
+    const ids = [...new Set(athletes.map((a) => a.mika_idp).filter(Boolean))];
+    const idRace = new Map();
+    for (let i = 0; i < ids.length; i += 300) {
+      const part = ids.slice(i, i + 300);
+      const res = await turso.execute({ sql: `SELECT mika_idp, race_id FROM hyrox_athlete_results WHERE mika_idp IN (${part.map(() => '?').join(',')})`, args: part });
+      for (const r of res.rows) idRace.set(String(r.mika_idp), String(r.race_id));
+    }
+    let kept = [];
+    for (const raceId of raceIds) {
+      const { keep, foreign } = dropForeignIds(athletes.filter((a) => a.race_id === raceId), raceId, idRace);
+      kept = kept.concat(keep);
+      const n = Object.values(foreign).reduce((x, y) => x + y, 0);
+      if (n) {
+        const share = n / (n + keep.length);
+        console.log(`   ${share > 0.2 ? '🚨' : '⚠️'} ${raceId}: ${n} result(s) whose mika id is stored under another race were not stored: ${JSON.stringify(foreign)}${share > 0.2 ? ' (likely the wrong race group, check this race)' : ''}`);
+      }
+    }
+    athletes = kept;
+    if (!athletes.length) return true;
+  }
 
   // One team, one row: a team already stored under another spelling ("A, A, B, B" / "A, B") keeps
   // that row (scripts/lib/team_identity.mjs). A failed read throws, so nothing is written blind.

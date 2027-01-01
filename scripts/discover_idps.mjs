@@ -231,12 +231,16 @@ async function writeMatches(matches) {
   for (let i = 0; i < matches.length; i += 200) {
     const chunk = matches.slice(i, i + 200);
     // A team matched by names despite a different time had a wrong imported time: take mika's.
+    // One mika id, one result: an id already stored on any row (this race or another) is never given
+    // again. On 2027-01-01 discovery gave 3,378 Singapore Asia Open ids to its copies in Singapore 2025
+    // and other teams' ids to teams with the same time (scripts/check_cross_race_ids.mjs).
     const statements = chunk.map((m) => {
       const fixTime = m.via === 'team names (time differs)' && /^\d{1,2}:\d{2}:\d{2}$/.test(String(m.time ?? ''));
       return {
         sql: `UPDATE hyrox_athlete_results SET mika_idp = ?, mika_event = ?${fixTime ? ', total_time = ?' : ''}, updated_at = CURRENT_TIMESTAMP
-              WHERE id = ? AND (mika_idp IS NULL OR mika_idp = '')`,
-        args: fixTime ? [m.idp, m.event, m.time, m.id] : [m.idp, m.event, m.id],
+              WHERE id = ? AND (mika_idp IS NULL OR mika_idp = '')
+                AND NOT EXISTS (SELECT 1 FROM hyrox_athlete_results x WHERE x.mika_idp = ?)`,
+        args: fixTime ? [m.idp, m.event, m.time, m.id, m.idp] : [m.idp, m.event, m.id, m.idp],
       };
     });
     for (let attempt = 1; ; attempt++) {
