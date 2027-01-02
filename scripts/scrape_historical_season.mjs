@@ -14,6 +14,7 @@
 import { createClient } from '@libsql/client';
 import fs from 'fs';
 import { alignToStoredTeams, loadRaceRows } from './lib/team_identity.mjs';
+import { alignToStoredSingles, loadIdlessSingles } from './lib/single_identity.mjs';
 import { idpFromDetailUrl } from './lib/extra_results.mjs';
 
 let envFile = '';
@@ -267,7 +268,9 @@ async function scrapeRace(raceMeta, options, seasonSlug) {
         for (const r of (await client.execute({ sql: `SELECT mika_idp FROM hyrox_athlete_results WHERE mika_idp IN (${part.map(() => '?').join(',')})`, args: part })).rows) storedIdps.add(String(r.mika_idp));
       }
       rows = rows.filter((a) => !a.mika_idp || !storedIdps.has(a.mika_idp));
-      alignToStoredTeams(rows, await loadRaceRows(async (sql, args) => (await client.execute({ sql, args })).rows, raceMeta.id));
+      const q = async (sql, args) => (await client.execute({ sql, args })).rows;
+      alignToStoredTeams(rows, await loadRaceRows(q, raceMeta.id));
+      alignToStoredSingles(rows, await loadIdlessSingles(q, raceMeta.id));
 
       const batchSize = 100;
       for (let i = 0; i < rows.length; i += batchSize) {
