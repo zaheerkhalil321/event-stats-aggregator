@@ -502,9 +502,12 @@ async function enrichAthlete(a) {
   const year = (String(a.date || '').match(/^\d{4}/) || String(raceId).match(/(20\d\d)/) || [])[0] || null;
   const knownEvent = a.mika_event ? String(a.mika_event) : null;
 
-  // The discovery step stores the exact wave, so one request is enough; otherwise guess the wave.
-  const waves = knownEvent ? [knownEvent] : await getWaves(raceId, cityOrName, divStr, sSlug, year);
-  if (!knownEvent && waves.length === 0 && mika.pastDeadline()) return null;
+  // The discovery step stores the wave, so usually one request is enough. Some stored waves are
+  // wrong (the page comes back empty): then the race's own waves are tried as well, and the one
+  // that works is written back to mika_event.
+  const guessed = await getWaves(raceId, cityOrName, divStr, sSlug, year);
+  const waves = knownEvent ? [knownEvent, ...guessed.filter((w) => w.toUpperCase() !== knownEvent.toUpperCase())] : guessed;
+  if (waves.length === 0 && mika.pastDeadline()) return null;
 
   // Form candidate IDPs (handle _BOD or _OVERALL suffixes for doubles)
   const idpCandidates = [String(a.mika_idp)];
@@ -528,8 +531,9 @@ async function enrichAthlete(a) {
       lastHtml = html;
       if (parsed.run_1 || parsed.skierg || parsed.run_total) {
         if (!parsed.run_1) parsed.run_1 = '–'; // Missed timing mat at start
-        if (wVal && !knownEvent) lastSuccessfulWave.set(cacheKey, wVal);
-        return { id: a.id, ...parsed, enriched: true };
+        if (wVal && wVal !== knownEvent) lastSuccessfulWave.set(cacheKey, wVal);
+        const fixedEvent = 'mika_event' in a && wVal && wVal !== knownEvent ? { mika_event: wVal } : {};
+        return { id: a.id, ...parsed, ...fixedEvent, enriched: true };
       }
     }
   }
@@ -556,7 +560,7 @@ async function writeUpdates(items) {
     if (items.length) console.log(`   [dry run] would write ${items.length} rows, e.g. ${JSON.stringify(items[0]).slice(0, 300)}`);
     for (const u of items.slice(0, 5)) {
       const replay = u.cumulative_times ? Object.keys(JSON.parse(u.cumulative_times)).length : 0;
-      console.log(`   [dry run] ${u.id}: age_group=${u.age_group ?? '—'} | team_members=${u.team_members ? JSON.parse(u.team_members).length : 0} | replay points=${replay}`);
+      console.log(`   [dry run] ${u.id}: age_group=${u.age_group ?? '—'} | team_members=${u.team_members ? JSON.parse(u.team_members).length : 0} | replay points=${replay}${u.mika_event ? ` | wave fixed → ${u.mika_event}` : ''}`);
     }
     return;
   }

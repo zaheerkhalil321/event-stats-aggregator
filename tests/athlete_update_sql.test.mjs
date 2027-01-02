@@ -130,3 +130,11 @@ describe('Athlete enrichment SQL', () => {
     assert.equal((await row(8)).cumulative_times, '{"Start":"09:00:00"}');
   });
 });
+
+describe('stored wave correction', async () => {
+  const { updateSql } = await import('../scripts/lib/athlete_update_sql.mjs');
+  it('writes mika_event only when the backfill found a different wave', () => {
+    assert.match(updateSql({ id: 1, run_1: '00:05:59', mika_event: 'HD_LR3MS4JI15E2' }), /mika_event = 'HD_LR3MS4JI15E2'/);
+    assert.doesNotMatch(updateSql({ id: 1, run_1: '00:05:59' }), /mika_event/);
+  });
+});

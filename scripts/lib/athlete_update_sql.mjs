@@ -68,7 +68,8 @@ export function updateSql(u) {
       gender_rank = COALESCE(${intOrNull(u.gender_rank)}, gender_rank),
       age_group_rank = COALESCE(${intOrNull(u.age_group_rank)}, age_group_rank),
       station_ranks = COALESCE(${esc(u.station_ranks)}, station_ranks, '{}'),
-      cumulative_times = COALESCE(${esc(u.cumulative_times)}, cumulative_times, '{}'),
+      cumulative_times = COALESCE(${esc(u.cumulative_times)}, cumulative_times, '{}'),${u.mika_event ? `
+      mika_event = ${esc(u.mika_event)},` : ''}
       updated_at = CURRENT_TIMESTAMP
     WHERE id = ${id};
   `;
