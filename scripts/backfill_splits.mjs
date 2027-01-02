@@ -29,6 +29,7 @@ import dotenv from 'dotenv';
 import { createMikaClient } from './lib/mika_http.mjs';
 import { updateSql } from './lib/athlete_update_sql.mjs';
 import { refreshRaceDivisionCounts } from './lib/race_division_counts.mjs';
+import { wavesFromRaceCodes, detailShowsAthlete } from './lib/race_waves.mjs';
 dotenv.config();
 
 const TURSO_URL = process.env.TURSO_DATABASE_URL;
@@ -134,15 +135,16 @@ async function getOptgroupsForSeason(seasonSlug) {
   }
 }
 
-// Match division & race to candidate wave options
-function findWaveCandidates(optgroups, raceCity, division) {
+// Match division & race to candidate wave options from the season page (used only when race_codes
+// has no waves for the race). A season can hold several events of one city ("2026 Birmingham",
+// "2027 Birmingham"), so groups with the race's year come first and all matching groups are kept.
+export function findWaveCandidates(optgroups, raceCity, division, year = null) {
   const normCity = raceCity.toLowerCase().replace(/[^a-z]/g, '');
-  const matchingGroup = optgroups.find((g) => {
-    const normLabel = g.label.toLowerCase().replace(/[^a-z]/g, '');
-    return normLabel.includes(normCity);
-  });
-
-  if (!matchingGroup) return [];
+  if (!normCity) return [];
+  const groups = optgroups.filter((g) => g.label.toLowerCase().replace(/[^a-z]/g, '').includes(normCity));
+  if (groups.length === 0) return [];
+  const withYear = year ? groups.filter((g) => g.label.includes(String(year))) : [];
+  const matchingGroup = { options: (withYear.length > 0 ? withYear : groups).flatMap((g) => g.options) };
 
   const divUpper = division.toUpperCase();
   const isPro = divUpper.includes('PRO');
@@ -170,7 +172,8 @@ function findWaveCandidates(optgroups, raceCity, division) {
       // Standard singles
       return (!t.includes('PRO') && !t.includes('DOUBLES') && !t.includes('RELAY') && !t.includes('ADAPTIVE')) || val.startsWith('H_');
     })
-    .map((o) => o.val);
+    .map((o) => o.val)
+    .filter((v, i, list) => v && list.indexOf(v) === i);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -295,6 +298,7 @@ export function parseDeepDetail(html) {
     penalty_time: getCleanTd('f-gimmick_01'),
     bonus_time: getCleanTd('f-gimmick_04'),
     disqual_reason: getCleanTd('f-disqual_reason'),
+    meeting: getCleanTd('f-__meeting'),
     bib_number: getCleanTd('f-start_no_text'),
     nationality: nation,
     age_group: getCleanTd('f-_type_age_class'),
@@ -453,12 +457,33 @@ async function fetchPending(season, lastMaxId, hasMikaEvent, hasDiscoveryLog) {
 const waveCache = new Map();
 const lastSuccessfulWave = new Map();
 
-async function getWaves(city, division, sSlug) {
-  const key = `${sSlug}:::${city}:::${division}`;
+const raceCodesCache = new Map();
+
+async function getRaceCodes(raceId) {
+  if (!raceCodesCache.has(raceId)) {
+    let codes = [];
+    try {
+      codes = (await client.execute({ sql: 'SELECT code FROM race_codes WHERE race_id = ?', args: [raceId] })).rows.map((r) => String(r.code));
+    } catch (err) {
+      if (!/no such table/i.test(err.message)) throw err;
+    }
+    raceCodesCache.set(raceId, codes);
+  }
+  return raceCodesCache.get(raceId);
+}
+
+// The race's own waves from race_codes; the season page guess only when race_codes has none.
+async function getWaves(raceId, city, division, sSlug, year) {
+  const key = `${raceId}:::${division}`;
   if (!waveCache.has(key)) {
-    const optgroups = await getOptgroupsForSeason(sSlug);
-    if (optgroups.length === 0) return [];
-    waveCache.set(key, findWaveCandidates(optgroups, city, division));
+    const codes = await getRaceCodes(raceId);
+    if (codes.length > 0) {
+      waveCache.set(key, wavesFromRaceCodes(codes, division));
+    } else {
+      const optgroups = await getOptgroupsForSeason(sSlug);
+      if (optgroups.length === 0) return [];
+      waveCache.set(key, findWaveCandidates(optgroups, city, division, year));
+    }
   }
   const rawWaves = waveCache.get(key) || [];
   const lastWave = lastSuccessfulWave.get(key);
@@ -472,11 +497,13 @@ async function enrichAthlete(a) {
   const sSlug = a.mika_slug ? String(a.mika_slug) : getSeasonSlug(String(a.race_id), String(a.season));
   const cityOrName = String(a.city || a.race_name);
   const divStr = String(a.division);
-  const cacheKey = `${sSlug}:::${cityOrName}:::${divStr}`;
+  const raceId = String(a.race_id);
+  const cacheKey = `${raceId}:::${divStr}`;
+  const year = (String(a.date || '').match(/^\d{4}/) || String(raceId).match(/(20\d\d)/) || [])[0] || null;
   const knownEvent = a.mika_event ? String(a.mika_event) : null;
 
   // The discovery step stores the exact wave, so one request is enough; otherwise guess the wave.
-  const waves = knownEvent ? [knownEvent] : await getWaves(cityOrName, divStr, sSlug);
+  const waves = knownEvent ? [knownEvent] : await getWaves(raceId, cityOrName, divStr, sSlug, year);
   if (!knownEvent && waves.length === 0 && mika.pastDeadline()) return null;
 
   // Form candidate IDPs (handle _BOD or _OVERALL suffixes for doubles)
@@ -494,9 +521,11 @@ async function enrichAthlete(a) {
       const detailUrl = `https://results.hyrox.com/${sSlug}/?content=detail&idp=${curIdp}${eventParam}`;
       const html = await fetchDetailHtml(detailUrl);
       if (!html) continue;
-      lastHtml = html;
 
       const parsed = parseDeepDetail(html);
+      // A wrong wave returns an empty page: that says nothing about the athlete.
+      if (!detailShowsAthlete(parsed)) continue;
+      lastHtml = html;
       if (parsed.run_1 || parsed.skierg || parsed.run_total) {
         if (!parsed.run_1) parsed.run_1 = '–'; // Missed timing mat at start
         if (wVal && !knownEvent) lastSuccessfulWave.set(cacheKey, wVal);
@@ -506,7 +535,8 @@ async function enrichAthlete(a) {
   }
 
   if (lastHtml) {
-    // Athlete profile exists on Mika Timing but has zero split times (DNS / DNF)
+    // The athlete's own page (bib, event) shows no split times: DNS / DNF. Pages of wrong waves never
+    // get here, so a row is not marked DNS just because its wave was not found; it stays pending.
     const parsed = parseDeepDetail(lastHtml);
     return {
       id: a.id,

@@ -53,7 +53,6 @@ export function updateSql(u) {
         team_members = COALESCE(${esc(u.team_members)}, team_members),
         station_ranks = COALESCE(station_ranks, '{}'),
         cumulative_times = COALESCE(cumulative_times, '{}'),
-        cumulative_times = COALESCE(cumulative_times, '{}'),
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ${id};
     `;
