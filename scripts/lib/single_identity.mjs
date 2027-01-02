@@ -87,9 +87,10 @@ export function findDuplicateSingles(rows) {
 /**
  * Stored single rows of one race that could be duplicates: every row without a mika id, plus the rows
  * with an id that share a finish time with one of them. Cheap: most races have no id-less singles.
+ * teams: true reads team rows too (findCrossDivisionCopies).
  */
-export async function loadIdlessSingles(query, raceId, { columns = 'id, race_id, full_name, division, total_time, mika_idp', withTwins = true } = {}) {
-  const notTeam = ` AND division NOT LIKE '%DOUBLES%' AND division NOT LIKE '%RELAY%'`;
+export async function loadIdlessSingles(query, raceId, { columns = 'id, race_id, full_name, division, total_time, mika_idp', withTwins = true, teams = false } = {}) {
+  const notTeam = teams ? '' : ` AND division NOT LIKE '%DOUBLES%' AND division NOT LIKE '%RELAY%'`;
   const idless = await query(`SELECT ${columns} FROM hyrox_athlete_results WHERE race_id = ? AND (mika_idp IS NULL OR mika_idp = '')${notTeam}`, [raceId]);
   if (!withTwins || !idless.length) return idless;
   const times = [...new Set(idless.map((r) => r.total_time).filter(Boolean))];
@@ -102,4 +103,42 @@ export async function loadIdlessSingles(query, raceId, { columns = 'id, race_id,
     )));
   }
   return [...idless, ...twins];
+}
+
+/** The words of a name as one key, independent of order, commas, accents, repeats and "(club)". */
+export function wordBag(name) {
+  const words = String(name ?? '')
+    .normalize('NFKD').replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/\([^()]*\)/g, ' ')
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+  return [...new Set(words)].sort().join(' ');
+}
+
+/**
+ * The same result stored in two divisions: a row without a mika id whose words (wordBag) and finish
+ * time match exactly one row with an id in another division of the race (Berlin 2025: Doubles copies
+ * of Pro Doubles teams; 2024 relays: "Team Relay Men" copies of mika's "HYROX TEAM RELAY"). 1,570
+ * such rows were deleted on 2027-01-02. The row with the id is mika's and is kept.
+ *   rows: loadIdlessSingles(..., { teams: true }) — id-less rows plus id rows sharing their time.
+ * Returns groups [kept row, copy].
+ */
+export function findCrossDivisionCopies(rows) {
+  const withId = new Map();
+  for (const r of rows) {
+    if (!r.mika_idp) continue;
+    const t = timeKey(r.total_time);
+    const bag = wordBag(r.full_name);
+    if (!t || bag.split(' ').length < 2) continue;
+    const k = `${t}|${bag}`;
+    withId.set(k, withId.has(k) ? null : r);
+  }
+  const out = [];
+  for (const r of rows) {
+    if (r.mika_idp) continue;
+    const hit = withId.get(`${timeKey(r.total_time)}|${wordBag(r.full_name)}`);
+    if (hit && hit.division !== r.division) out.push([hit, r]);
+  }
+  return out;
 }
