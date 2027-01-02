@@ -34,6 +34,7 @@ import { relocateResult } from './scripts/lib/misfiled.mjs';
 import { STALE_MINUTES, STARTLIST_DDL, looksUnmatched, raceInStartlistWindow, racingFreshness, recordPassStats, refreshRacing, removeOldStartlists, syncStartlist } from './scripts/lib/live_tracking.mjs';
 import { laneFilter } from './scripts/lib/live_planner.mjs';
 import { alignToStoredTeams, loadRaceRows } from './scripts/lib/team_identity.mjs';
+import { alignToStoredSingles, loadIdlessSingles } from './scripts/lib/single_identity.mjs';
 import { cleanDisqualReason } from './scripts/lib/athlete_update_sql.mjs';
 import { upsertRaceCodes } from './scripts/lib/race_codes.mjs';
 import { refreshRaceDivisionCounts } from './scripts/lib/race_division_counts.mjs';
@@ -467,8 +468,11 @@ async function upsertLiveAthletes(athletes) {
   // (scripts/lib/team_identity.mjs). A failed read throws, so nothing is written blind.
   if (turso) {
     for (const raceId of [...new Set(athletes.map((a) => a.race_id))]) {
-      const stored = await loadRaceRows(async (sql, args) => (await turso.execute({ sql, args })).rows, raceId);
+      const q = async (sql, args) => (await turso.execute({ sql, args })).rows;
+      const stored = await loadRaceRows(q, raceId);
       alignToStoredTeams(athletes.filter((a) => a.race_id === raceId), stored);
+      // One athlete, one row: a single stored without an id under an older spelling keeps its row.
+      alignToStoredSingles(athletes.filter((a) => a.race_id === raceId), await loadIdlessSingles(q, raceId));
     }
   }
 

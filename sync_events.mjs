@@ -29,6 +29,7 @@ import { readFileSync, existsSync } from 'fs';
 import { syncOfficialCalendar } from './sync_calendar.mjs';
 import { countryOf } from './scripts/lib/countries.mjs';
 import { alignToStoredTeams, loadRaceRows } from './scripts/lib/team_identity.mjs';
+import { alignToStoredSingles, loadIdlessSingles } from './scripts/lib/single_identity.mjs';
 import { dropForeignIds } from './scripts/lib/extra_results.mjs';
 import { citySlug, pickRaceId } from './scripts/lib/race_slug.mjs';
 import { clockTime } from './scripts/lib/clock_time.mjs';
@@ -980,10 +981,13 @@ async function batchUpsert(athletes) {
   // that row (scripts/lib/team_identity.mjs). A failed read throws, so nothing is written blind.
   let renamedTeams = 0;
   for (const raceId of turso ? raceIds : []) {
-    const stored = await loadRaceRows(async (sql, args) => (await turso.execute({ sql, args })).rows, raceId);
+    const q = async (sql, args) => (await turso.execute({ sql, args })).rows;
+    const stored = await loadRaceRows(q, raceId);
     renamedTeams += alignToStoredTeams(athletes.filter((a) => a.race_id === raceId), stored);
+    // One athlete, one row: same for singles stored without an id (scripts/lib/single_identity.mjs).
+    renamedTeams += alignToStoredSingles(athletes.filter((a) => a.race_id === raceId), await loadIdlessSingles(q, raceId));
   }
-  if (renamedTeams) console.log(`   👥 ${renamedTeams} team result(s) matched to their stored row under its stored name.`);
+  if (renamedTeams) console.log(`   👥 ${renamedTeams} result(s) matched to their stored row under its stored name.`);
 
   // Deduplicate by conflict key (race_id, full_name, division) to prevent Postgres ERROR 21000
   const uniqueMap = new Map();

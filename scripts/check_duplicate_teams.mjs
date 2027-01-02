@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
- * Nightly check: one team, one row (see scripts/lib/team_identity.mjs).
+ * Nightly check: one team, one row (see scripts/lib/team_identity.mjs), and one athlete, one row
+ * (scripts/lib/single_identity.mjs).
  *
  * Reads the team rows (Doubles / Relay) of every race, one race and 5,000 rows at a time, and finds
  * the same team stored more than once: same division, same members (any spelling or order) and the
- * same finish time, with at most one mika id between them.
+ * same finish time, with at most one mika id between them. For singles it reads only the rows without
+ * a mika id and the rows sharing their finish time, and finds the same name (normName) stored twice.
  *
  *   node scripts/check_duplicate_teams.mjs                      # report only
  *   node scripts/check_duplicate_teams.mjs --fix                # also delete the safe extras
@@ -20,6 +22,7 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import { createClient } from '@libsql/client';
 import { findDuplicateTeams, loadRaceRows } from './lib/team_identity.mjs';
+import { findDuplicateSingles, loadIdlessSingles } from './lib/single_identity.mjs';
 import { dropLimit } from './lib/extra_results.mjs';
 
 const args = process.argv.slice(2);
@@ -48,14 +51,17 @@ async function main() {
     const raceId = String(race.id);
     const cols = 'id, race_id, full_name, division, total_time, mika_idp, run_1, overall_rank';
     const rows = await loadRaceRows(query, raceId, { columns: cols });
-    const groups = findDuplicateTeams(rows);
+    const singles = await loadIdlessSingles(query, raceId, { columns: cols });
+    const groups = [...findDuplicateTeams(rows), ...findDuplicateSingles(singles)];
     if (groups.length) {
+      // The 3% cap counts every result of the race (team rows alone for a mostly-singles race are few).
+      const total = Number((await query('SELECT COUNT(*) AS n FROM hyrox_athlete_results WHERE race_id = ?', [raceId]))[0].n);
       const extras = groups.flatMap((g) => g.slice(1));
       // A group holds at most one mika id (findDuplicateTeams), so every extra without an id is the
       // same result stored again; the kept row is the one with the id / the most data.
       const safe = groups.flatMap((g) => g.slice(1).filter((r) => !r.mika_idp));
       let deleted = 0;
-      if (FIX && safe.length && (NO_LIMIT || safe.length <= dropLimit(rows.length))) {
+      if (FIX && safe.length && (NO_LIMIT || safe.length <= dropLimit(total))) {
         const full = [];
         for (let i = 0; i < safe.length; i += 300) {
           const ids = safe.slice(i, i + 300).map((r) => r.id);
@@ -69,17 +75,17 @@ async function main() {
           deleted += Number(r.rowsAffected ?? 0);
         }
       }
-      found.push({ raceId, rows: rows.length, extras: extras.length, deleted, sample: groups.slice(0, 2).map((g) => g.map((r) => `${r.full_name} ${r.total_time ?? ''} ${r.mika_idp ?? '(no id)'}`)) });
-      console.log(`⚠️ ${raceId}: ${extras.length} duplicate team row(s)${FIX ? `, ${deleted} deleted` : ''}`);
+      found.push({ raceId, rows: total, extras: extras.length, deleted, sample: groups.slice(0, 2).map((g) => g.map((r) => `${r.full_name} ${r.total_time ?? ''} ${r.mika_idp ?? '(no id)'}`)) });
+      console.log(`⚠️ ${raceId}: ${extras.length} duplicate row(s)${FIX ? `, ${deleted} deleted` : ''}`);
     }
     await sleep(100);
   }
 
   const left = found.reduce((s, f) => s + f.extras - f.deleted, 0);
   const secs = Math.round((Date.now() - started) / 1000);
-  console.log(`\nChecked ${races.length} races in ${secs}s: ${found.reduce((s, f) => s + f.extras, 0)} duplicate team rows, ${found.reduce((s, f) => s + f.deleted, 0)} deleted, ${left} left.`);
+  console.log(`\nChecked ${races.length} races in ${secs}s: ${found.reduce((s, f) => s + f.extras, 0)} duplicate rows, ${found.reduce((s, f) => s + f.deleted, 0)} deleted, ${left} left.`);
   if (MARKDOWN) {
-    const lines = ['## Duplicate team rows', ''];
+    const lines = ['## Duplicate rows (teams and singles)', ''];
     if (!found.length) lines.push(`No duplicates in ${races.length} races.`);
     for (const f of found) {
       lines.push(`- **${f.raceId}**: ${f.extras} extra row(s)${FIX ? `, ${f.deleted} deleted` : ''}`);

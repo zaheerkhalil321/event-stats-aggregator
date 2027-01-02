@@ -102,7 +102,7 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: node scripts/rebuild_race_division_counts.mjs
 
-      - name: One team, one row (duplicate team check)
+      - name: One result, one row (duplicate team and single check)
         id: dups
         if: always()
         env:
@@ -117,7 +117,7 @@ jobs:
           if [ -f dups.md ]; then { echo; cat dups.md; } >> report.md; cat dups.md >> "$GITHUB_STEP_SUMMARY"; fi
           if [ "$code" != "0" ] && [ "$code" != "2" ]; then exit "$code"; fi
           # Any duplicate, even one fixed here, means a writer let it through: fail loudly.
-          if [ "$code" = "2" ] || grep -q "deleted" dups.md 2>/dev/null; then echo "::error::Duplicate team rows found, see dups.md"; exit 1; fi
+          if [ "$code" = "2" ] || grep -q "deleted" dups.md 2>/dev/null; then echo "::error::Duplicate rows found, see dups.md"; exit 1; fi
 
       - name: One mika id, one race (cross-race check)
         id: cross
