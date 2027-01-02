@@ -64,12 +64,15 @@ export function parseListPage(html) {
   return { total, totalIsLowerBound, items };
 }
 
+// Lists add a country or club in brackets after a name ("Wang, Pin Chieh (HYROX_TPE)", "Meier, Linda (GER)"),
+// stored rows mostly do not: every bracket part is dropped. Letters of any script are kept: Korean,
+// Japanese and Chinese names used to normalise to nothing and never matched (Incheon 2026: 1,696 rows).
 export function normName(s) {
   return String(s ?? '')
-    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .normalize('NFKD').replace(/\p{M}/gu, '') // accents, and Japanese voicing marks
     .toLowerCase()
-    .replace(/\s*\([a-z]{2,3}\)\s*$/, '')
-    .replace(/[^a-z0-9, ]+/g, ' ')
+    .replace(/\s*\([^()]*\)/g, '')
+    .replace(/[^\p{L}\p{N}, ]+/gu, ' ')
     .replace(/\s*,\s*/g, ',')
     .replace(/\s+/g, ' ')
     .trim();
