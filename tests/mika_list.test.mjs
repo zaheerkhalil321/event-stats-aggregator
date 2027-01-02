@@ -366,3 +366,27 @@ test('isTestResult: mika test rows are recognised, real names are not', async ()
   for (const n of ['Test, Test', 'test,test', 'Test Test', 'Ament-Éïâøȼÿð, Test-六글ﺽ漢И']) assert.equal(isTestResult(n), true, n);
   for (const n of ['Testa, Maria', 'Test, Anna', 'Smith, Test', 'Amentes, Jo', '', null]) assert.equal(isTestResult(n), false, String(n));
 });
+
+describe('names with a club suffix or in other scripts', () => {
+  it('drops a club or country in brackets', () => {
+    assert.equal(normName('WANG, PIN CHIEH (HYROX_TPE)'), normName('WANG, PIN CHIEH'));
+    assert.equal(normName('Meier, Linda (GER), Storath, Lukas (GER)'), 'meier,linda,storath,lukas');
+  });
+  it('keeps Korean, Japanese and Chinese names', () => {
+    assert.notEqual(normName('동주 강'), '');
+    assert.notEqual(normName('동주 강'), normName('지승 허'));
+    assert.equal(normName('ミンジェ キム, 弘樹 加藤'), normName('ミンジェ キム,弘樹 加藤'));
+    assert.equal(normName('ガ'), normName('ガ'));
+  });
+  it('matches a club-suffixed list entry and a CJK team', () => {
+    const items = [
+      { idp: 'A1', event: 'H_X1', name: 'WANG, PIN CHIEH (HYROX_TPE)', time: '02:27:05' },
+      { idp: 'B1', event: 'HD_X1', name: '三奈瑚 張間, 陸渡 長屋', time: '01:41:14' },
+    ];
+    const rows = [
+      { id: 1, full_name: 'WANG, PIN CHIEH', division: 'HYROX WOMEN', total_time: '02:27:05' },
+      { id: 2, full_name: '陸渡 長屋, 三奈瑚 張間', division: 'HYROX DOUBLES MIXED', total_time: '01:41:14' },
+    ];
+    assert.deepEqual(matchItemsToRows(items, rows).map((m) => [m.id, m.idp]).sort(), [[1, 'A1'], [2, 'B1']]);
+  });
+});
