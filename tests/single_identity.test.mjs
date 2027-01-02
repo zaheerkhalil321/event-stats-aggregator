@@ -53,3 +53,40 @@ test('findDuplicateSingles: two different mika ids are two real entries', () => 
     row({ id: 2, full_name: 'LEE, Min', mika_idp: 'B2' }),
   ]).length, 0);
 });
+
+import { wordBag, findCrossDivisionCopies } from '../scripts/lib/single_identity.mjs';
+
+test('wordBag ignores order, commas, repeats, accents and a club suffix', () => {
+  assert.equal(wordBag('Théo Manciet, Quentin Lafargue'), wordBag('Quentin Lafargue, Theo Manciet (HYROX_FRA)'));
+  assert.equal(wordBag('A B, A B, C D, C D'), wordBag('C D, A B'));
+});
+
+test('findCrossDivisionCopies finds the id-less copy in another division and keeps the id row', () => {
+  const rows = [
+    { id: 1, full_name: 'Nik Kojc, Domen Dornik', division: 'HYROX DOUBLES MEN', total_time: '01:01:00', mika_idp: null },
+    { id: 2, full_name: 'Nik Kojc, Domen Dornik', division: 'HYROX PRO DOUBLES MEN', total_time: '01:01:00', mika_idp: 'X1' },
+    { id: 3, full_name: 'Other, Team', division: 'HYROX DOUBLES MEN', total_time: '01:01:00', mika_idp: null },
+  ];
+  assert.deepEqual(findCrossDivisionCopies(rows).map((g) => g.map((r) => r.id)), [[2, 1]]);
+});
+
+test('findCrossDivisionCopies skips same division, other times, one-word names and ambiguous id rows', () => {
+  const base = { full_name: 'Lee Kim, Park Min', total_time: '01:01:00' };
+  assert.equal(findCrossDivisionCopies([
+    { id: 1, ...base, division: 'HYROX DOUBLES MEN', mika_idp: null },
+    { id: 2, ...base, division: 'HYROX DOUBLES MEN', mika_idp: 'X' },
+  ]).length, 0);
+  assert.equal(findCrossDivisionCopies([
+    { id: 1, ...base, division: 'HYROX DOUBLES MEN', mika_idp: null },
+    { id: 2, ...base, division: 'HYROX PRO DOUBLES MEN', total_time: '01:01:01', mika_idp: 'X' },
+  ]).length, 0);
+  assert.equal(findCrossDivisionCopies([
+    { id: 1, full_name: 'Lee', total_time: '01:01:00', division: 'HYROX MEN', mika_idp: null },
+    { id: 2, full_name: 'Lee', total_time: '01:01:00', division: 'HYROX PRO MEN', mika_idp: 'X' },
+  ]).length, 0);
+  assert.equal(findCrossDivisionCopies([
+    { id: 1, ...base, division: 'HYROX DOUBLES MEN', mika_idp: null },
+    { id: 2, ...base, division: 'HYROX PRO DOUBLES MEN', mika_idp: 'X' },
+    { id: 3, ...base, division: 'HYROX DOUBLES MIXED', mika_idp: 'Y' },
+  ]).length, 0);
+});

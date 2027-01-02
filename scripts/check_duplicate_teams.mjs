@@ -7,6 +7,7 @@
  * the same team stored more than once: same division, same members (any spelling or order) and the
  * same finish time, with at most one mika id between them. For singles it reads only the rows without
  * a mika id and the rows sharing their finish time, and finds the same name (normName) stored twice.
+ * Any row kind: an id-less row that is another division's row with an id (same words, same time).
  *
  *   node scripts/check_duplicate_teams.mjs                      # report only
  *   node scripts/check_duplicate_teams.mjs --fix                # also delete the safe extras
@@ -22,7 +23,7 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import { createClient } from '@libsql/client';
 import { findDuplicateTeams, loadRaceRows } from './lib/team_identity.mjs';
-import { findDuplicateSingles, loadIdlessSingles } from './lib/single_identity.mjs';
+import { findCrossDivisionCopies, findDuplicateSingles, loadIdlessSingles } from './lib/single_identity.mjs';
 import { dropLimit } from './lib/extra_results.mjs';
 
 const args = process.argv.slice(2);
@@ -53,6 +54,11 @@ async function main() {
     const rows = await loadRaceRows(query, raceId, { columns: cols });
     const singles = await loadIdlessSingles(query, raceId, { columns: cols });
     const groups = [...findDuplicateTeams(rows), ...findDuplicateSingles(singles)];
+    // The same result in another division (any row kind): only the id-less copy is an extra.
+    const listed = new Set(groups.flatMap((g) => g.slice(1).map((r) => Number(r.id))));
+    for (const g of findCrossDivisionCopies(await loadIdlessSingles(query, raceId, { columns: cols, teams: true }))) {
+      if (!listed.has(Number(g[1].id))) { groups.push(g); listed.add(Number(g[1].id)); }
+    }
     if (groups.length) {
       // The 3% cap counts every result of the race (team rows alone for a mostly-singles race are few).
       const total = Number((await query('SELECT COUNT(*) AS n FROM hyrox_athlete_results WHERE race_id = ?', [raceId]))[0].n);
@@ -85,7 +91,7 @@ async function main() {
   const secs = Math.round((Date.now() - started) / 1000);
   console.log(`\nChecked ${races.length} races in ${secs}s: ${found.reduce((s, f) => s + f.extras, 0)} duplicate rows, ${found.reduce((s, f) => s + f.deleted, 0)} deleted, ${left} left.`);
   if (MARKDOWN) {
-    const lines = ['## Duplicate rows (teams and singles)', ''];
+    const lines = ['## Duplicate rows (teams, singles, other division)', ''];
     if (!found.length) lines.push(`No duplicates in ${races.length} races.`);
     for (const f of found) {
       lines.push(`- **${f.raceId}**: ${f.extras} extra row(s)${FIX ? `, ${f.deleted} deleted` : ''}`);
