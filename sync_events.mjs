@@ -32,6 +32,7 @@ import { alignToStoredTeams, loadRaceRows } from './scripts/lib/team_identity.mj
 import { alignToStoredSingles, loadIdlessSingles } from './scripts/lib/single_identity.mjs';
 import { dropForeignIds } from './scripts/lib/extra_results.mjs';
 import { citySlug, pickRaceId } from './scripts/lib/race_slug.mjs';
+import { raceInSeason } from './scripts/lib/season.mjs';
 import { clockTime } from './scripts/lib/clock_time.mjs';
 import { upsertRaceCodes } from './scripts/lib/race_codes.mjs';
 import { refreshRaceDivisionCounts } from './scripts/lib/race_division_counts.mjs';
@@ -1376,6 +1377,13 @@ async function discoverOfficialRaces(page, seasonSlug, seasonLabel) {
     const country = getCountryByCity(cityName);
 
     const master = MASTER_RACE_DATES[raceId] || savedDates[raceId] || {};
+    // A city can race twice in one calendar year in two seasons ("2026 Sao Paulo": April in 25/26,
+    // October in 26/27). The stored race of another season is not this one: never overwrite it.
+    if (!own && master.date && !raceInSeason({ date: master.date }, seasonLabel)) {
+      unknownRaceLabels.push({ season: seasonLabel, label: rawName, id: raceId });
+      console.warn(`   ⚠️ "${rawName}" (${seasonLabel}) -> ${raceId} is dated ${master.date}, another season; not registered.`);
+      return null;
+    }
     const exactDate = master.date || `${year}-12-31`;
     const exactEndDate = master.end_date || exactDate;
     const status = master.status || (exactDate > today ? 'upcoming' : 'completed');

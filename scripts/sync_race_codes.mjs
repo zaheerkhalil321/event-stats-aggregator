@@ -14,6 +14,7 @@
  * by looking up a few of its athletes' mika_idp in our results. Ambiguous or unmatched races are listed
  * and left out, never guessed. Rows with source 'scraper' are never changed. Only race_codes is written.
  */
+import { raceInSeason, seasonLabelOfSlug } from './lib/season.mjs';
 import 'dotenv/config';
 import { createClient } from '@libsql/client';
 import { createMikaClient } from './lib/mika_http.mjs';
@@ -35,8 +36,12 @@ const labelWords = (s) => String(s ?? '')
   .toLowerCase().split(/[^a-z0-9]+/)
   .filter((w) => w && w !== 'hyrox' && !/^\d{4}$/.test(w));
 
-/** Best race row for a season-page group ("2026 Lisboa"), or null when none; { ambiguous } on a tie. */
-export function pickRace(label, races) {
+/**
+ * Best race row for a season-page group ("2026 Lisboa"), or null when none; { ambiguous } on a tie.
+ * With season ("season-8"), only races dated in that season count (lib/season.mjs).
+ */
+export function pickRace(label, races, season = null) {
+  const seasonLabel = seasonLabelOfSlug(season);
   const m = String(label).match(/^(\d{4})\s+(.*)$/);
   if (!m) return null;
   const year = m[1];
@@ -46,6 +51,7 @@ export function pickRace(label, races) {
   for (const race of races) {
     const raceYear = String(race.date ?? '').slice(0, 4) || String(race.id).match(/(\d{4})/)?.[1];
     if (raceYear !== year) continue;
+    if (!raceInSeason(race, seasonLabel)) continue;
     const raceWords = new Set([...labelWords(race.name), ...labelWords(race.city), ...labelWords(race.id)]);
     const cityWords = labelWords(race.city);
     const labelInRace = groupWords.every((w) => raceWords.has(w));
@@ -135,7 +141,7 @@ async function main() {
         if (resolved.unresolved.length) console.log(`${season} | sonstige: ${resolved.unresolved.length} race days not matched to our results`);
         continue;
       }
-      const pick = pickRace(group.label, races);
+      const pick = pickRace(group.label, races, season);
       if (!pick) { unmatched.push(`${season} | ${group.label}`); continue; }
       if (pick.ambiguous) {
         const resolved = await resolveByAthletes(db, mika, season, groupCodes, pick.ambiguous);
